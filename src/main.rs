@@ -1,50 +1,76 @@
+mod export;
 use eframe::egui;
-use std::{fs, io::Read, path::{Path, PathBuf}, process::Command};
+use std::{path::{Path, PathBuf}, process::Command, sync::mpsc};
 
-fn detect(p: &Path) -> Result<&'static str, String> {
-    let f = fs::File::open(p).map_err(|e| e.to_string())?;
-    let mut z = zip::ZipArchive::new(f).map_err(|_| "Não é SB2/SB3/PMP. HTML empacotado ainda não é suportado: use o projeto original.")?;
-    let mut s = String::new();
-    z.by_name("project.json").map_err(|e| e.to_string())?.read_to_string(&mut s).map_err(|e| e.to_string())?;
-    Ok(if s.contains("\"targets\"") { "SB3/PMP" } else { "SB2" })
+fn compile(dir: &Path) -> String {
+    match Command::new("cargo").args(["build", "--release"]).current_dir(dir).output() {
+        Ok(o) if o.status.success() => format!("Pronto: {}", dir.join("target/release").display()),
+        Ok(o) => String::from_utf8_lossy(&o.stderr).into(),
+        Err(e) => format!("Instale o Rust (https://rustup.rs): {e}"),
+    }
 }
-fn export(p: &Path, out: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(out.join("src"))?;
-    fs::create_dir_all(out.join(".github/workflows"))?;
-    fs::write(out.join("Cargo.toml"), include_str!("../runtime/Cargo.toml"))?;
-    fs::write(out.join("src/main.rs"), include_str!("../runtime/main.rs"))?;
-    fs::write(out.join(".github/workflows/build.yml"), include_str!("../.github/workflows/build.yml"))?;
-    fs::copy(p, out.join("project.sb"))?;
-    Ok(())
-}
+
 #[derive(Default)]
-struct App { input: Option<PathBuf>, out: Option<PathBuf>, log: String }
+struct App { input: Option<(PathBuf, export::Info)>, title: String, out: Option<PathBuf>, log: String, job: Option<mpsc::Receiver<String>> }
+
 impl eframe::App for App {
     fn update(&mut self, c: &egui::Context, _: &mut eframe::Frame) {
+        if let Some(msg) = self.job.as_ref().and_then(|j| j.try_recv().ok()) { self.log = msg; self.job = None; }
         egui::CentralPanel::default().show(c, |ui| {
             ui.heading("Scratch2Rust");
             if ui.button("1. Importar projeto").clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Scratch", &["sb2","sb3","pmp","html"]).pick_file() {
-                    self.log = match detect(&p) { Ok(k) => { self.input = Some(p); format!("Detectado: {k}") } Err(e) => { self.input = None; e } };
+                if let Some(p) = rfd::FileDialog::new().add_filter("Scratch", &["sb2", "sb3", "pmp"]).pick_file() {
+                    self.out = None;
+                    match export::inspect(&p) {
+                        Ok(i) => {
+                            self.log = format!("Detectado: {:?}", i.kind);
+                            self.title = p.file_stem().unwrap_or_default().to_string_lossy().into();
+                            self.input = Some((p, i));
+                        }
+                        Err(e) => { self.input = None; self.log = e }
+                    }
                 }
             }
-            if ui.add_enabled(self.input.is_some(), egui::Button::new("2. Converter e salvar código-fonte")).clicked() {
+            ui.horizontal(|ui| { ui.label("Título da janela:"); ui.text_edit_singleline(&mut self.title); });
+            let idle = self.job.is_none();
+            if ui.add_enabled(idle && self.input.is_some(), egui::Button::new("2. Converter e salvar código-fonte")).clicked() {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     let out = d.join("jogo-rust");
-                    self.log = match export(self.input.as_ref().unwrap(), &out) { Ok(_) => { let m = format!("Fonte em {}", out.display()); self.out = Some(out); m } Err(e) => e.to_string() };
+                    let (path, info) = self.input.as_ref().unwrap();
+                    self.log = match export::export(path, info, &self.title, &out) {
+                        Ok(notes) => { let m = format!("Fonte em {}\n{}", out.display(), notes.join("\n")); self.out = Some(out); m }
+                        Err(e) => e.to_string(),
+                    };
                 }
             }
-            if ui.add_enabled(self.out.is_some(), egui::Button::new(format!("3. Compilar para {}", std::env::consts::OS))).clicked() {
-                let d = self.out.as_ref().unwrap();
-                self.log = match Command::new("cargo").args(["build","--release"]).current_dir(d).output() {
-                    Ok(o) if o.status.success() => format!("Pronto: {}/target/release", d.display()),
-                    Ok(o) => String::from_utf8_lossy(&o.stderr).into(),
-                    Err(e) => format!("Instale o Rust: {e}"),
-                };
+            if ui.add_enabled(idle && self.out.is_some(), egui::Button::new(format!("3. Compilar para {}", std::env::consts::OS))).clicked() {
+                let (tx, rx) = mpsc::channel();
+                let (dir, ctx) = (self.out.clone().unwrap(), c.clone());
+                std::thread::spawn(move || { let _ = tx.send(compile(&dir)); ctx.request_repaint(); });
+                self.job = Some(rx);
+                self.log = "Compilando (a primeira vez demora alguns minutos)...".into();
             }
+            if self.job.is_some() { ui.spinner(); }
             ui.label("Outros sistemas: envie a pasta ao GitHub (Actions compila).");
             egui::ScrollArea::vertical().show(ui, |ui| ui.label(&self.log));
         });
     }
 }
-fn main() -> eframe::Result { eframe::run_native("Scratch2Rust", Default::default(), Box::new(|_| Ok(Box::new(App::default())))) }
+
+fn main() -> eframe::Result {
+    // modo sem janela: scratch2rust projeto.sb2 pasta-de-saida
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [input, out] = &args[..] {
+        let input = Path::new(input);
+        let result = export::inspect(input).and_then(|i| {
+            let title = input.file_stem().unwrap_or_default().to_string_lossy();
+            export::export(input, &i, &title, Path::new(out)).map(|n| (i.kind, n)).map_err(|e| e.to_string())
+        });
+        match result {
+            Ok((kind, notes)) => println!("{kind:?} exportado para {out}\n{}", notes.join("\n")),
+            Err(e) => { eprintln!("{e}"); std::process::exit(1) }
+        }
+        return Ok(());
+    }
+    eframe::run_native("Scratch2Rust", Default::default(), Box::new(|_| Ok(Box::new(App::default()))))
+}

@@ -1,0 +1,503 @@
+use crate::{audio::Audio, compile::*, ext::Ext, stage::{self, Costume, Pen}, value::Val};
+use std::{collections::{HashMap, HashSet}, rc::Rc};
+
+pub const MAX_CLONES: usize = 300;
+
+pub struct Hat { pub kind: String, pub arg: String, pub target: usize, pub code: Rc<[Ins]> }
+pub struct Target { pub name: String, pub costumes: Vec<Costume>, pub sounds: Vec<(String, usize)>, pub procs: HashMap<String, Proc> }
+
+#[derive(Clone)]
+pub struct Inst {
+    pub target: usize, pub x: f64, pub y: f64, pub dir: f64, pub size: f64, pub visible: bool, pub costume: usize,
+    pub style: u8, // 0 girar, 1 esquerda-direita, 2 não girar
+    pub fx: [f64; 7], pub vars: Vec<(String, Val)>, pub lists: Vec<(String, Vec<Val>)>,
+    pub say: Option<(String, bool, u64)>, pub pen: Pen, pub volume: f64, pub pitch: f64, pub pan: f64,
+    pub alive: bool, pub clone: bool,
+}
+pub const FX: [&str; 7] = ["color", "fisheye", "whirl", "pixelate", "mosaic", "brightness", "ghost"];
+
+struct Call { ret_pc: usize, code: Rc<[Ins]>, params: Vec<Val>, warp: bool, loops: usize }
+enum Wait { None, Until(f64), Threads(Vec<u64>), Sound(u64), Answer, Glide { start: f64, dur: f64, from: (f64, f64), to: (f64, f64) } }
+pub struct Thread { id: u64, hat: usize, pub inst: usize, code: Rc<[Ins]>, pc: usize, loops: Vec<f64>, calls: Vec<Call>, wait: Wait, warp: bool, dead: bool }
+
+impl Thread {
+    fn stub(&self) -> Thread { Thread { id: self.id, hat: self.hat, inst: self.inst, code: self.code.clone(), pc: 0, loops: vec![], calls: vec![], wait: Wait::None, warp: false, dead: false } }
+}
+
+#[derive(Default)]
+pub struct Input { pub mouse: (f64, f64), pub mouse_down: bool, pub keys: HashSet<String> }
+
+/// mode: 1 normal, 2 grande, 3 controle deslizante. `list` indica monitor de lista.
+pub struct Monitor { pub inst: usize, pub idx: usize, pub list: bool, pub label: String, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub mode: u8, pub min: f64, pub max: f64, pub visible: bool }
+
+pub struct World {
+    pub targets: Vec<Target>, pub insts: Vec<Inst>, pub order: Vec<usize>, pub hats: Vec<Hat>, pub threads: Vec<Thread>,
+    pub input: Input, pub audio: Audio, pub ext: Ext, pub monitors: Vec<Monitor>, pub pen_layer: stage::PenLayer,
+    pub answer: String, pub asking: Option<(usize, String)>, pub typed: String,
+    pub sb3: bool, pub missing: HashSet<String>, pub now: f64, pub timer0: f64, pub redraw: bool, pub tempo: f64,
+    next_id: u64, seed: u64, turbo_stop: bool,
+}
+
+impl World {
+    pub fn new(audio: Audio, ext: Ext) -> World {
+        World { targets: vec![], insts: vec![], order: vec![], hats: vec![], threads: vec![], input: Input::default(), audio, ext,
+            monitors: vec![], pen_layer: stage::PenLayer::new(), answer: String::new(), asking: None, typed: String::new(),
+            sb3: false, missing: HashSet::new(), now: 0., timer0: 0., redraw: false, tempo: 60., next_id: 1, seed: 0x9E3779B97F4A7C15, turbo_stop: false }
+    }
+    fn rand(&mut self) -> f64 {
+        self.seed ^= self.seed << 13; self.seed ^= self.seed >> 7; self.seed ^= self.seed << 17;
+        (self.seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Inicia os scripts de um evento; retorna os ids (usado por "transmitir e esperar").
+    pub fn start(&mut self, kind: &str, arg: Option<&str>, only: Option<usize>, restart: bool) -> Vec<u64> {
+        let mut ids = vec![];
+        for h in 0..self.hats.len() {
+            let hat = &self.hats[h];
+            if hat.kind != kind || arg.is_some_and(|a| !hat.arg.eq_ignore_ascii_case(a)) { continue; }
+            let (target, code) = (hat.target, hat.code.clone());
+            for i in self.order.clone().into_iter().rev().chain([0]) {
+                if self.insts[i].target != target || only.is_some_and(|o| o != i) { continue; }
+                let old = self.threads.iter().position(|t| t.hat == h && t.inst == i && !t.dead);
+                if old.is_some() && !restart { continue; }
+                self.next_id += 1;
+                let t = Thread { id: self.next_id, hat: h, inst: i, code: code.clone(), pc: 0, loops: vec![], calls: vec![], wait: Wait::None, warp: false, dead: false };
+                ids.push(t.id);
+                match old { Some(p) => self.threads[p] = t, None => self.threads.push(t) }
+            }
+        }
+        ids
+    }
+
+    pub fn green_flag(&mut self) {
+        self.stop_all();
+        self.timer0 = self.now;
+        self.start("whenGreenFlag", None, None, true);
+    }
+    pub fn stop_all(&mut self) {
+        self.threads.iter_mut().for_each(|t| t.dead = true);
+        for i in 0..self.insts.len() { self.insts[i].say = None; if self.insts[i].clone { self.remove(i); } }
+        self.audio.stop_all();
+        self.asking = None;
+    }
+    fn remove(&mut self, i: usize) {
+        self.insts[i].alive = false;
+        self.order.retain(|&o| o != i);
+        self.threads.iter_mut().filter(|t| t.inst == i).for_each(|t| t.dead = true);
+    }
+
+    /// Um passo lógico (30 por segundo, como no Scratch).
+    pub fn tick(&mut self, clock: &dyn Fn() -> f64) {
+        self.redraw = false;
+        self.turbo_stop = false;
+        let begin = clock();
+        loop {
+            let mut ran = false;
+            let mut i = 0;
+            while i < self.threads.len() {
+                if !self.threads[i].dead {
+                    let stub = self.threads[i].stub();
+                    let mut t = std::mem::replace(&mut self.threads[i], stub);
+                    let (progress, alive) = self.run(&mut t, clock);
+                    ran |= progress;
+                    if self.threads[i].id == t.id && !self.threads[i].dead { t.dead = !alive; self.threads[i] = t; }
+                }
+                i += 1;
+            }
+            self.threads.retain(|t| !t.dead);
+            if !ran || self.redraw || self.turbo_stop || clock() - begin > 0.025 { break; }
+        }
+    }
+
+    /// Executa até ceder. Retorna (avançou, continua vivo).
+    fn run(&mut self, t: &mut Thread, clock: &dyn Fn() -> f64) -> (bool, bool) {
+        match &t.wait {
+            Wait::None => {}
+            Wait::Until(at) => { if self.now < *at { return (false, true); } t.wait = Wait::None; }
+            Wait::Threads(ids) => { if self.threads.iter().any(|o| !o.dead && ids.contains(&o.id)) { return (false, true); } t.wait = Wait::None; }
+            Wait::Sound(id) => { if self.audio.playing(*id) { return (false, true); } t.wait = Wait::None; }
+            Wait::Answer => { if self.asking.is_some() { return (false, true); } t.wait = Wait::None; }
+            &Wait::Glide { start, dur, from, to } => {
+                let k = ((self.now - start) / dur).min(1.);
+                self.move_to(t.inst, from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+                if k < 1. { return (false, true); }
+                t.wait = Wait::None;
+            }
+        }
+        let started = clock();
+        let mut steps = 0u32;
+        loop {
+            steps += 1;
+            // proteção contra travamento: laço em "sem atualizar tela" cede após 500 ms
+            if steps % 4096 == 0 && clock() - started > 0.5 { self.turbo_stop = true; return (true, true); }
+            let code = t.code.clone();
+            let Some(ins) = code.get(t.pc) else {
+                let Some(c) = t.calls.pop() else { return (true, false) };
+                t.pc = c.ret_pc; t.code = c.code; t.warp = c.warp; t.loops.truncate(c.loops);
+                continue;
+            };
+            t.pc += 1;
+            match ins {
+                Ins::Jmp(a) => t.pc = *a,
+                Ins::JmpFalse(c, a) => if !self.eval(t, c).truth() { t.pc = *a },
+                Ins::Yield => if !t.warp { return (true, true) },
+                Ins::Repeat(n, end) => { let n = self.eval(t, n).num().round(); if n >= 1. { t.loops.push(n) } else { t.pc = *end } }
+                Ins::Next(a) => if let Some(n) = t.loops.last_mut() { *n -= 1.; if *n >= 1. { t.pc = *a } else { t.loops.pop(); } },
+                Ins::WaitUntil(c) => if !self.eval(t, c).truth() { t.pc -= 1; return (false, true) },
+                Ins::Call(spec, args) => {
+                    let params: Vec<Val> = args.iter().map(|a| self.eval(t, a)).collect();
+                    let target = self.insts[t.inst].target;
+                    let Some(p) = self.targets[target].procs.get(&**spec).cloned() else { continue };
+                    let recursive = t.calls.iter().any(|c| Rc::ptr_eq(&c.code, &p.code)) || Rc::ptr_eq(&t.code, &p.code);
+                    if t.calls.len() > 10_000 { return (true, false); }
+                    t.calls.push(Call { ret_pc: t.pc, code: std::mem::replace(&mut t.code, p.code), params, warp: t.warp, loops: t.loops.len() });
+                    t.pc = 0;
+                    t.warp |= p.warp;
+                    if recursive && !t.warp { return (true, true); }
+                }
+                Ins::Cmd(op, args) => {
+                    if let Some(alive) = self.command(t, op, args) { return (true, alive); }
+                }
+            }
+        }
+    }
+
+    fn mouse_or_sprite(&mut self, name: &str) -> Option<(f64, f64)> {
+        match name {
+            "_mouse_" => Some(self.input.mouse),
+            "_random_" => Some(((self.rand() * 480. - 240.).round(), (self.rand() * 360. - 180.).round())),
+            _ => self.original(name).map(|i| (self.insts[i].x, self.insts[i].y)),
+        }
+    }
+    pub fn original(&self, name: &str) -> Option<usize> {
+        if name == "_stage_" { return Some(0); }
+        self.insts.iter().position(|s| !s.clone && self.targets[s.target].name == name)
+    }
+    fn move_to(&mut self, i: usize, x: f64, y: f64) {
+        if i == 0 { return; }
+        let s = &mut self.insts[i];
+        let (ox, oy) = (s.x, s.y);
+        s.x = x; s.y = y;
+        if s.pen.down { let p = s.pen.clone(); self.pen_layer.line(&p, (ox, oy), (x, y)); }
+        if s.visible || s.pen.down { self.redraw = true; }
+    }
+    fn set_costume(&mut self, i: usize, v: &Val) {
+        let n = self.targets[self.insts[i].target].costumes.len() as i64;
+        if n == 0 { return; }
+        let cur = self.insts[i].costume as i64;
+        let by_name = |name: &str| self.targets[self.insts[i].target].costumes.iter().position(|c| c.name == name).map(|p| p as i64);
+        let idx = match v {
+            Val::N(x) => x.round() as i64 - 1,
+            v => { let s = v.str(); by_name(&s).unwrap_or_else(|| match &*s {
+                "next costume" | "next backdrop" => cur + 1,
+                "previous costume" | "previous backdrop" => cur - 1,
+                "random backdrop" => (self.seed % n as u64) as i64,
+                _ => s.trim().parse::<f64>().map(|x| x.round() as i64 - 1).unwrap_or(cur) }) }
+        };
+        self.insts[i].costume = idx.rem_euclid(n) as usize;
+        self.redraw = true;
+    }
+    fn backdrop(&mut self, v: &Val) -> Vec<u64> {
+        self.set_costume(0, v);
+        let name = self.targets[0].costumes.get(self.insts[0].costume).map(|c| c.name.clone()).unwrap_or_default();
+        self.start("whenSceneStarts", Some(&name), None, true)
+    }
+    fn cell<'a>(&'a mut self, t: &Thread, r: Ref) -> &'a mut Val { let i = if r.global { 0 } else { t.inst }; &mut self.insts[i].vars[r.idx].1 }
+    fn list<'a>(&'a mut self, t: &Thread, e: &Expr) -> &'a mut Vec<Val> {
+        let Expr::List(r) = e else { unreachable!("argumento de lista") };
+        let i = if r.global { 0 } else { t.inst };
+        &mut self.insts[i].lists[r.idx].1
+    }
+    /// Índice 1..=len, aceitando "last" e "random".
+    fn index(&mut self, v: &Val, len: usize) -> Option<usize> {
+        let i = match &*v.str() {
+            "last" => len as i64,
+            "random" | "any" => (self.rand() * len as f64) as i64 + 1,
+            _ => v.num().floor() as i64,
+        };
+        (i >= 1 && i as usize <= len).then(|| i as usize - 1)
+    }
+    fn say(&mut self, i: usize, text: &str, think: bool) -> u64 {
+        self.next_id += 1;
+        self.insts[i].say = (!text.is_empty()).then(|| (text.chars().take(330).collect(), think, self.next_id));
+        self.redraw = true;
+        self.next_id
+    }
+
+    /// None = segue no mesmo quadro; Some(vivo) = cede.
+    fn command(&mut self, t: &mut Thread, op: &str, args: &[Expr]) -> Option<bool> {
+        let i = t.inst;
+        macro_rules! a { ($k:expr) => { match args.get($k) { Some(e) => self.eval(t, e), None => Val::s("") } } }
+        macro_rules! n { ($k:expr) => { a!($k).num() } }
+        macro_rules! s { ($k:expr) => { a!($k).str() } }
+        match op {
+            // movimento
+            "forward:" => { let d = n!(0); let r = self.insts[i].dir.to_radians(); let s = &self.insts[i]; self.move_to(i, s.x + d * r.sin(), s.y + d * r.cos()) }
+            "turnRight:" | "turnLeft:" | "heading:" => {
+                let v = n!(0);
+                let d = match op { "turnRight:" => self.insts[i].dir + v, "turnLeft:" => self.insts[i].dir - v, _ => v };
+                self.insts[i].dir = 180. - (180. - d).rem_euclid(360.); self.redraw = true;
+            }
+            "pointTowards:" => { let to = s!(0); if let Some((x, y)) = self.mouse_or_sprite(&to) { let s = &self.insts[i]; self.insts[i].dir = (x - s.x).atan2(y - s.y).to_degrees(); self.redraw = true; } }
+            "gotoX:y:" => { let (x, y) = (n!(0), n!(1)); self.move_to(i, x, y) }
+            "gotoSpriteOrMouse:" => { let to = s!(0); if let Some((x, y)) = self.mouse_or_sprite(&to) { self.move_to(i, x, y) } }
+            "xpos:" => { let x = n!(0); let y = self.insts[i].y; self.move_to(i, x, y) }
+            "ypos:" => { let y = n!(0); let x = self.insts[i].x; self.move_to(i, x, y) }
+            "changeXposBy:" => { let d = n!(0); let s = &self.insts[i]; self.move_to(i, s.x + d, s.y) }
+            "changeYposBy:" => { let d = n!(0); let s = &self.insts[i]; self.move_to(i, s.x, s.y + d) }
+            "glideSecs:toX:y:elapsed:from:" | "glideTo" => {
+                let dur = n!(0);
+                let to = if op == "glideTo" { let n = s!(1); self.mouse_or_sprite(&n)? } else { (n!(1), n!(2)) };
+                if dur <= 0. { self.move_to(i, to.0, to.1) } else { t.wait = Wait::Glide { start: self.now, dur, from: (self.insts[i].x, self.insts[i].y), to }; return Some(true); }
+            }
+            "bounceOffEdge" => if let Some((l, b, r, top)) = stage::bounds(self, i) {
+                let d = self.insts[i].dir.to_radians();
+                let (mut vx, mut vy) = (d.sin(), d.cos());
+                let (mut dx, mut dy) = (0., 0.);
+                if l < -240. { vx = vx.abs(); dx = -240. - l } if r > 240. { vx = -vx.abs(); dx = 240. - r }
+                if b < -180. { vy = vy.abs(); dy = -180. - b } if top > 180. { vy = -vy.abs(); dy = 180. - top }
+                if dx != 0. || dy != 0. { self.insts[i].dir = vx.atan2(vy).to_degrees(); let s = &self.insts[i]; self.move_to(i, s.x + dx, s.y + dy) }
+            }
+            "setRotationStyle" => { let v = s!(0); self.insts[i].style = match &*v { "left-right" => 1, "don't rotate" => 2, _ => 0 }; self.redraw = true }
+            // aparência
+            "show" | "hide" => { self.insts[i].visible = op == "show"; self.redraw = true }
+            "lookLike:" => { let v = a!(0); self.set_costume(i, &v) }
+            "nextCostume" => { let v = Val::N(self.insts[i].costume as f64 + 2.); self.set_costume(i, &v) }
+            "startScene" => { let v = a!(0); self.backdrop(&v); }
+            "startSceneAndWait" => { let v = a!(0); t.wait = Wait::Threads(self.backdrop(&v)); return Some(true) }
+            "nextScene" => { let v = Val::N(self.insts[0].costume as f64 + 2.); self.backdrop(&v); }
+            "setSizeTo:" => { let v = n!(0); self.insts[i].size = v.clamp(1., 5000.); self.redraw = true }
+            "changeSizeBy:" => { let v = n!(0); self.insts[i].size = (self.insts[i].size + v).clamp(1., 5000.); self.redraw = true }
+            "setGraphicEffect:to:" | "changeGraphicEffect:by:" => {
+                let name = s!(0).to_lowercase(); let v = n!(1);
+                if let Some(k) = FX.iter().position(|f| *f == name) {
+                    let cur = &mut self.insts[i].fx[k];
+                    *cur = if op.starts_with("change") { *cur + v } else { v };
+                    if k == 6 { *cur = cur.clamp(0., 100.) } if k == 5 { *cur = cur.clamp(-100., 100.) }
+                    self.redraw = true;
+                }
+            }
+            "filterReset" => { self.insts[i].fx = [0.; 7]; self.redraw = true }
+            "comeToFront" => self.layer(i, i64::MAX),
+            "goBackByLayers:" => { let v = n!(0); self.layer(i, -(v as i64)) }
+            "goFrontBack" => { let v = s!(0); self.layer(i, if &*v == "back" { i64::MIN } else { i64::MAX }) }
+            "goLayers" => { let dir = s!(0); let v = n!(1) as i64; self.layer(i, if &*dir == "backward" { -v } else { v }) }
+            "say:" | "think:" => { let v = s!(0); self.say(i, &v, op == "think:"); }
+            "say:duration:elapsed:from:" | "think:duration:elapsed:from:" => {
+                let v = s!(0); let d = n!(1); self.say(i, &v, op.starts_with("think"));
+                // apaga o balão ao terminar a espera
+                t.wait = Wait::Until(self.now + d);
+                let clear: Rc<[Ins]> = vec![Ins::Cmd("say:".into(), Box::new([Expr::Lit(Val::s(""))]))].into();
+                t.calls.push(Call { ret_pc: t.pc, code: std::mem::replace(&mut t.code, clear), params: vec![], warp: t.warp, loops: t.loops.len() });
+                t.pc = 0; return Some(true);
+            }
+            // som
+            "playSound:" | "doPlaySoundAndWait" => {
+                let v = a!(0);
+                let s = &self.insts[i];
+                let sounds = &self.targets[s.target].sounds;
+                let found = sounds.iter().position(|x| *x.0 == *v.str()).or_else(|| {
+                    let n = v.str().trim().parse::<f64>().ok()?; (!sounds.is_empty()).then(|| (n.round() as i64 - 1).rem_euclid(sounds.len() as i64) as usize) });
+                if let Some(k) = found {
+                    let id = self.audio.play(sounds[k].1, i, s.volume, s.pitch, s.pan);
+                    if op == "doPlaySoundAndWait" { t.wait = Wait::Sound(id); return Some(true); }
+                }
+            }
+            "stopAllSounds" => self.audio.stop_all(),
+            "setVolumeTo:" | "changeVolumeBy:" => { let v = n!(0); let s = &mut self.insts[i]; s.volume = (if op == "setVolumeTo:" { v } else { s.volume + v }).clamp(0., 100.); self.audio.volume(i, s.volume) }
+            "setSoundEffect" | "changeSoundEffect" => { let e = s!(0).to_uppercase(); let v = n!(1); let s = &mut self.insts[i];
+                let slot = if e.starts_with("PAN") { &mut s.pan } else { &mut s.pitch };
+                *slot = if op.starts_with("set") { v } else { *slot + v }; }
+            "clearSoundEffects" => { self.insts[i].pitch = 0.; self.insts[i].pan = 0. }
+            "setTempoTo:" => self.tempo = n!(0).clamp(20., 500.),
+            "changeTempoBy:" => self.tempo = (self.tempo + n!(0)).clamp(20., 500.),
+            "rest:elapsed:from:" => { t.wait = Wait::Until(self.now + n!(0) * 60. / self.tempo); return Some(true) }
+            // eventos e controle
+            "broadcast:" => { let m = s!(0); self.start("whenIReceive", Some(&m), None, true); }
+            "doBroadcastAndWait" => { let m = s!(0); let ids = self.start("whenIReceive", Some(&m), None, true); t.wait = Wait::Threads(ids); return Some(true) }
+            "wait:elapsed:from:" => { let d = n!(0); t.wait = Wait::Until(self.now + d.max(0.)); self.redraw = true; return Some(true) }
+            "stopScripts" => match &*s!(0) {
+                "all" => { self.stop_all(); return Some(false) }
+                "this script" => match t.calls.last() { Some(_) => t.pc = t.code.len(), None => return Some(false) },
+                _ => self.threads.iter_mut().filter(|o| o.inst == i && o.id != t.id).for_each(|o| o.dead = true),
+            },
+            "createCloneOf" => {
+                let name = s!(0);
+                let src = if &*name == "_myself_" { Some(i) } else { self.original(&name) };
+                if let Some(src) = src.filter(|&s| s != 0) {
+                    if self.insts.iter().filter(|s| s.alive && s.clone).count() < MAX_CLONES {
+                        let mut c = self.insts[src].clone(); c.clone = true; c.say = None;
+                        // reaproveita posições livres que nenhum script ainda referencia
+                        let id = match self.insts.iter().position(|x| !x.alive && x.clone) {
+                            Some(k) if self.threads.iter().all(|o| o.inst != k) => { self.insts[k] = c; k }
+                            _ => { self.insts.push(c); self.insts.len() - 1 }
+                        };
+                        let at = self.order.iter().position(|&o| o == src).unwrap_or(0);
+                        self.order.insert(at, id);
+                        self.start("whenCloned", None, Some(id), true);
+                        self.redraw = true;
+                    }
+                }
+            }
+            "deleteClone" => if self.insts[i].clone { self.remove(i); self.redraw = true; return Some(false) },
+            // sensores
+            "doAsk" => {
+                if self.asking.is_some() { t.pc -= 1; return Some(true); }
+                let q = s!(0); self.asking = Some((i, q.to_string())); self.typed.clear(); t.wait = Wait::Answer; return Some(true)
+            }
+            "timerReset" => self.timer0 = self.now,
+            // dados
+            "setVar:to:" => { let v = a!(1); if let Some(Expr::Var(r)) = args.first() { *self.cell(t, *r) = v; } }
+            "changeVar:by:" => { let d = n!(1); if let Some(Expr::Var(r)) = args.first() { let c = self.cell(t, *r); *c = Val::N(c.num() + d); } }
+            "showVariable:" | "hideVariable:" => if let Some(Expr::Var(r)) = args.first() { self.monitor(if r.global { 0 } else { i }, r.idx, false, op == "showVariable:") },
+            "showList:" | "hideList:" => if let Some(Expr::List(r)) = args.first() { self.monitor(if r.global { 0 } else { i }, r.idx, true, op == "showList:") },
+            "append:toList:" => { let v = a!(0); let l = self.list(t, &args[1]); if l.len() < 200_000 { l.push(v) } }
+            "deleteAll" => self.list(t, &args[0]).clear(),
+            "deleteLine:ofList:" => { let v = a!(0); if &*v.str() == "all" { self.list(t, &args[1]).clear() } else { let len = self.list(t, &args[1]).len(); if let Some(k) = self.index(&v, len) { self.list(t, &args[1]).remove(k); } } }
+            "insert:at:ofList:" => { let item = a!(0); let v = a!(1); let len = self.list(t, &args[2]).len(); if let Some(k) = self.index(&v, len + 1) { self.list(t, &args[2]).insert(k, item) } }
+            "setLine:ofList:to:" => { let v = a!(0); let item = a!(2); let len = self.list(t, &args[1]).len(); if let Some(k) = self.index(&v, len) { self.list(t, &args[1])[k] = item } }
+            // caneta
+            "clearPenTrails" => { self.pen_layer.clear(); self.redraw = true }
+            "stampCostume" => { stage::stamp(self, i); self.redraw = true }
+            "putPenDown" => { let s = &mut self.insts[i]; s.pen.down = true; let (p, x, y) = (s.pen.clone(), s.x, s.y); self.pen_layer.line(&p, (x, y), (x, y)); self.redraw = true }
+            "putPenUp" => self.insts[i].pen.down = false,
+            "penColor:" => { let v = a!(0); self.insts[i].pen.set_color(&v) }
+            "penSize:" => self.insts[i].pen.size = n!(0).clamp(1., 1200.),
+            "changePenSizeBy:" => { let v = n!(0); let p = &mut self.insts[i].pen; p.size = (p.size + v).clamp(1., 1200.) }
+            "setPenParam" | "changePenParam" => { let k = s!(0); let v = n!(1); self.insts[i].pen.param(&k, v, op == "changePenParam") }
+            "setPenHueTo:" => { let v = n!(0); self.insts[i].pen.param("color", v / 2., false) }
+            "changePenHueBy:" => { let v = n!(0); self.insts[i].pen.param("color", v / 2., true) }
+            "setPenShadeTo:" => { let v = n!(0); self.insts[i].pen.param("brightness", v, false) }
+            "changePenShadeBy:" => { let v = n!(0); self.insts[i].pen.param("brightness", v, true) }
+            "noop" => {}
+            "__ext" => { self.extension(t, args); }
+            _ => { self.missing.insert(op.into()); }
+        }
+        None
+    }
+
+    fn monitor(&mut self, inst: usize, idx: usize, list: bool, show: bool) {
+        self.redraw = true;
+        if let Some(m) = self.monitors.iter_mut().find(|m| m.inst == inst && m.idx == idx && m.list == list) { m.visible = show; return; }
+        if !show { return; }
+        let y = 8. + self.monitors.len() as f32 * 26.;
+        let name = if list { &self.insts[inst].lists[idx].0 } else { &self.insts[inst].vars[idx].0 };
+        let label = if inst == 0 { name.clone() } else { format!("{}: {name}", self.targets[self.insts[inst].target].name) };
+        self.monitors.push(Monitor { inst, idx, list, label, x: 5., y, w: 0., h: 0., mode: 1, min: 0., max: 100., visible: true });
+    }
+
+    fn layer(&mut self, i: usize, by: i64) {
+        let Some(at) = self.order.iter().position(|&o| o == i) else { return };
+        self.order.remove(at);
+        let to = (at as i64).saturating_add(by).clamp(0, self.order.len() as i64) as usize;
+        self.order.insert(to, i);
+        self.redraw = true;
+    }
+
+    fn extension(&mut self, t: &mut Thread, args: &[Expr]) -> Val {
+        let vals: Vec<Val> = args.iter().map(|a| self.eval(t, a)).collect();
+        let op = vals[0].str();
+        let pairs: Vec<(String, Val)> = vals[1..].chunks(2).map(|c| (c[0].str().to_string(), c[1].clone())).collect();
+        match self.ext.call(&op, &pairs) {
+            Some(v) => v,
+            None => { self.missing.insert(op.to_string()); Val::s("") }
+        }
+    }
+
+    fn eval(&mut self, t: &mut Thread, e: &Expr) -> Val {
+        match e {
+            Expr::Lit(v) => v.clone(),
+            Expr::Var(r) => self.cell(t, *r).clone(),
+            Expr::Param(k) => t.calls.last().and_then(|c| c.params.get(*k).cloned()).unwrap_or_default(),
+            Expr::List(_) => {
+                let l = self.list(t, e);
+                let single = l.iter().all(|v| v.str().chars().count() == 1);
+                Val::s(l.iter().map(|v| v.str()).collect::<Vec<_>>().join(if single { "" } else { " " }))
+            }
+            Expr::Op(op, args) => self.report(t, op, args),
+        }
+    }
+
+    fn report(&mut self, t: &mut Thread, op: &str, args: &[Expr]) -> Val {
+        let i = t.inst;
+        macro_rules! a { ($k:expr) => { match args.get($k) { Some(e) => self.eval(t, e), None => Val::s("") } } }
+        macro_rules! n { ($k:expr) => { a!($k).num() } }
+        macro_rules! s { ($k:expr) => { a!($k).str() } }
+        use std::cmp::Ordering::*;
+        match op {
+            "+" => Val::N(n!(0) + n!(1)), "-" => Val::N(n!(0) - n!(1)), "*" => Val::N(n!(0) * n!(1)), "/" => Val::N(n!(0) / n!(1)),
+            "%" => { let (a, b) = (n!(0), n!(1)); let mut r = a % b; if r / b < 0. { r += b } Val::N(r) }
+            "<" => Val::B(a!(0).cmp(&a!(1)) == Less), ">" => Val::B(a!(0).cmp(&a!(1)) == Greater), "=" => Val::B(a!(0).cmp(&a!(1)) == Equal),
+            "&" => Val::B(a!(0).truth() && a!(1).truth()), "|" => Val::B(a!(0).truth() || a!(1).truth()), "not" => Val::B(!a!(0).truth()),
+            "randomFrom:to:" => {
+                let (a, b) = (a!(0), a!(1));
+                let (lo, hi) = (a.num().min(b.num()), a.num().max(b.num()));
+                let r = self.rand();
+                Val::N(if a.str().contains('.') || b.str().contains('.') { lo + r * (hi - lo) } else { (lo + (r * (hi - lo + 1.)).floor()).min(hi) })
+            }
+            "concatenate:with:" => Val::s(format!("{}{}", s!(0), s!(1))),
+            "letter:of:" => { let k = n!(0) as usize; Val::s(k.checked_sub(1).and_then(|k| s!(1).chars().nth(k)).map(String::from).unwrap_or_default()) }
+            "stringLength:" => Val::N(s!(0).chars().count() as f64),
+            "contains:" => Val::B(s!(0).to_lowercase().contains(&s!(1).to_lowercase())),
+            "rounded" => Val::N((n!(0) + 0.5).floor()),
+            "computeFunction:of:" => { let f = s!(0); let x = n!(1); Val::N(match &*f {
+                "abs" => x.abs(), "floor" => x.floor(), "ceiling" => x.ceil(), "sqrt" => x.sqrt(),
+                "sin" => (x.to_radians().sin() * 1e10).round() / 1e10, "cos" => (x.to_radians().cos() * 1e10).round() / 1e10,
+                "tan" => x.to_radians().tan(), "asin" => x.asin().to_degrees(), "acos" => x.acos().to_degrees(), "atan" => x.atan().to_degrees(),
+                "ln" => x.ln(), "log" => x.log10(), "e ^" => x.exp(), "10 ^" => 10f64.powf(x), _ => 0. }) }
+            "xpos" => Val::N(self.insts[i].x), "ypos" => Val::N(self.insts[i].y), "heading" => Val::N(self.insts[i].dir),
+            "scale" => Val::N(self.insts[i].size.round()), "volume" => Val::N(self.insts[i].volume), "tempo" => Val::N(self.tempo),
+            "costumeIndex" => Val::N(self.insts[i].costume as f64 + 1.),
+            "backgroundIndex" => Val::N(self.insts[0].costume as f64 + 1.),
+            "sceneName" | "costumeInfo" | "backdropInfo" => {
+                let k = if op == "costumeInfo" { i } else { 0 };
+                let c = self.insts[k].costume;
+                if op != "sceneName" && &*s!(0) == "number" { Val::N(c as f64 + 1.) }
+                else { Val::s(self.targets[self.insts[k].target].costumes.get(c).map(|c| c.name.as_str()).unwrap_or("")) }
+            }
+            "mouseX" => Val::N(self.input.mouse.0.round()), "mouseY" => Val::N(self.input.mouse.1.round()),
+            "mousePressed" => Val::B(self.input.mouse_down),
+            "keyPressed:" => { let k = a!(0); let k = key_name(&k); Val::B(if k == "any" { !self.input.keys.is_empty() } else { self.input.keys.contains(&k) }) }
+            "timer" => Val::N(self.now - self.timer0),
+            "answer" => Val::s(&self.answer),
+            "soundLevel" => Val::N(-1.),
+            "getUserName" => Val::s(""),
+            "timestamp" => Val::N(unix() / 86400. - 10957.),
+            "timeAndDate" => { let u = unix(); let d = (u / 86400.).floor(); Val::N(match &*s!(0).to_lowercase() {
+                "second" => u.rem_euclid(60.).floor(), "minute" => (u / 60.).rem_euclid(60.).floor(), "hour" => (u / 3600.).rem_euclid(24.).floor(),
+                "day of week" | "dayofweek" => (d + 4.).rem_euclid(7.) + 1., _ => 0. }) }
+            "touching:" => { let name = s!(0); Val::B(stage::touching(self, i, &name)) }
+            "touchingColor:" => { let c = stage::color(&a!(0)); Val::B(stage::touching_color(self, i, c, None)) }
+            "color:sees:" => { let mine = stage::color(&a!(0)); let c = stage::color(&a!(1)); Val::B(stage::touching_color(self, i, c, Some(mine))) }
+            "distanceTo:" => { let to = s!(0); match self.mouse_or_sprite(&to) { Some((x, y)) => Val::N((x - self.insts[i].x).hypot(y - self.insts[i].y)), None => Val::N(10000.) } }
+            "getAttribute:of:" => {
+                let p = s!(0); let o = s!(1);
+                let Some(k) = self.original(&o) else { return Val::N(0.) };
+                let s = &self.insts[k];
+                match &*p { "x position" => Val::N(s.x), "y position" => Val::N(s.y), "direction" => Val::N(s.dir), "size" => Val::N(s.size.round()),
+                    "costume #" | "backdrop #" | "background #" => Val::N(s.costume as f64 + 1.), "volume" => Val::N(s.volume),
+                    "costume name" | "backdrop name" => Val::s(self.targets[s.target].costumes.get(s.costume).map(|c| c.name.as_str()).unwrap_or("")),
+                    name => s.vars.iter().find(|v| v.0 == name).map(|v| v.1.clone()).unwrap_or_default() }
+            }
+            "getLine:ofList:" => { let v = a!(0); let len = self.list(t, &args[1]).len(); match self.index(&v, len) { Some(k) => self.list(t, &args[1])[k].clone(), None => Val::s("") } }
+            "lineCountOfList:" => Val::N(self.list(t, &args[0]).len() as f64),
+            "list:contains:" => { let v = a!(1); Val::B(self.list(t, &args[0]).iter().any(|x| x.cmp(&v) == Equal)) }
+            "itemNum" => { let v = a!(0); Val::N(self.list(t, &args[1]).iter().position(|x| x.cmp(&v) == Equal).map_or(0., |p| p as f64 + 1.)) }
+            "__ext" => self.extension(t, args),
+            _ => { self.missing.insert(op.into()); Val::B(false) }
+        }
+    }
+}
+
+fn unix() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
+
+/// Normaliza o argumento de "tecla pressionada" (nome ou código ASCII).
+pub fn key_name(v: &Val) -> String {
+    if let Val::N(n) = v {
+        let c = *n as u32;
+        return match c { 32 => "space".into(), 37 => "left arrow".into(), 38 => "up arrow".into(), 39 => "right arrow".into(), 40 => "down arrow".into(), 13 => "enter".into(),
+            48..=90 => char::from_u32(c).unwrap_or(' ').to_lowercase().to_string(), _ => v.str().to_string() };
+    }
+    let s = v.str().to_lowercase();
+    if s == " " { "space".into() } else { s }
+}

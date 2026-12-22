@@ -1,10 +1,25 @@
 [package]
-name="jogo"
-version="0.1.0"
-edition="2021"
+name = "jogo"
+version = "0.2.0"
+edition = "2021"
+
 [dependencies]
-macroquad="0.4"
-zip="2"
-serde_json="1"
-resvg="0.44"
+macroquad = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+serde_json = "1"
+resvg = "0.44"
+rodio = { version = "0.20", default-features = false, features = ["symphonia-wav", "symphonia-mp3", "symphonia-vorbis"] }
+symphonia = { version = "0.5", default-features = false, features = ["adpcm", "pcm"] }
+rquickjs = { version = "0.9", optional = true }
+
+[features]
+ext = ["dep:rquickjs"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
 [workspace]

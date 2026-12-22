@@ -1,0 +1,102 @@
+//! Gera o projeto Rust: runtime, o projeto original, só as fontes usadas e as extensões.
+use serde_json::Value as J;
+use std::{fs, io::{self, Read}, path::Path, process::Command};
+
+include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
+
+macro_rules! files { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../runtime/", $f)))),*] } }
+const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "build.rs", "src/main.rs", "src/value.rs", "src/sb2.rs", "src/sb3.rs", "src/compile.rs",
+    "src/vm.rs", "src/stage.rs", "src/ui.rs", "src/audio.rs", "src/ext.rs", "src/load.rs");
+
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Kind { Sb2, Sb3, Pmp }
+
+pub struct Info { pub kind: Kind, pub project: J, svg: String }
+
+pub fn inspect(path: &Path) -> Result<Info, String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| "Não é SB2/SB3/PMP. HTML empacotado ainda não é suportado: use o projeto original.".to_string())?;
+    let (mut json, mut svg) = (String::new(), String::new());
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+        if f.name() == "project.json" { f.read_to_string(&mut json).map_err(|e| e.to_string())?; }
+        else if f.name().ends_with(".svg") { let mut s = vec![]; f.read_to_end(&mut s).map_err(|e| e.to_string())?; svg.push_str(&String::from_utf8_lossy(&s)); }
+    }
+    let project: J = serde_json::from_str(&json).map_err(|e| format!("project.json inválido: {e}"))?;
+    let penguin = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmp")) || project["meta"]["platform"]["name"] == "PenguinMod";
+    let kind = if project.get("targets").is_none() { Kind::Sb2 } else if penguin { Kind::Pmp } else { Kind::Sb3 };
+    Ok(Info { kind, project, svg })
+}
+
+/// Fontes do editor de origem: a da interface e as citadas nos SVGs.
+fn fonts(info: &Info) -> Vec<(&'static str, &'static [u8])> {
+    let packs: &[&str] = match info.kind { Kind::Sb2 => &["sb2"], Kind::Sb3 => &["sb3"], Kind::Pmp => &["sb3", "pm"] };
+    let used = |file: &str| {
+        let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+        let alias = [("Donegal", "Donegal"), ("Gloria", "Gloria"), ("Helvetica", "Helvetica"), ("Marker", "Marker"), ("Mystery", "Mystery"), ("_Scratch", "Scratch"),
+            ("Noto Sans", "Sans Serif"), ("Source Serif", "Serif"), ("Handlee", "Handwriting"), ("Griffy", "Curly"), ("Grand9K", "Pixel")];
+        let ui = if info.kind == Kind::Sb2 { "Helvetica" } else { "Noto Sans" };
+        file.contains(ui) || info.svg.contains(stem)
+            || alias.iter().any(|(k, n)| file.contains(k) && [format!("\"{n}\""), format!("'{n}'")].iter().any(|q| info.svg.contains(q.as_str())))
+    };
+    FONTS.iter().filter(|f| packs.contains(&f.0) && used(f.1)).map(|f| (f.1, f.2)).collect()
+}
+
+fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+    let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
+    if head.ends_with(";base64") {
+        let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
+        for c in body.bytes() {
+            let v = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => continue };
+            acc = (acc << 6) | v as u32; bits += 6;
+            if bits >= 8 { bits -= 8; out.push((acc >> bits) as u8); }
+        }
+        return Some(out);
+    }
+    let b = body.as_bytes();
+    let (mut out, mut i) = (vec![], 0);
+    while i < b.len() {
+        match (b[i] == b'%').then(|| body.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten() {
+            Some(v) => { out.push(v); i += 3 }
+            None => { out.push(b[i]); i += 1 }
+        }
+    }
+    Some(out)
+}
+
+fn fetch(url: &str) -> Option<Vec<u8>> {
+    if url.starts_with("data:") { return decode_data_url(url); }
+    if !url.starts_with("https://") { return None; }
+    let o = Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "30", url]).output().ok()?;
+    o.status.success().then_some(o.stdout)
+}
+
+/// Retorna avisos para mostrar ao usuário.
+pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<Vec<String>> {
+    let mut notes = vec![];
+    for dir in ["src", "fonts", "ext", ".github/workflows"] { fs::create_dir_all(out.join(dir))?; }
+    // limpa sobras de uma exportação anterior
+    for dir in ["fonts", "ext"] { for f in fs::read_dir(out.join(dir))?.flatten() { fs::remove_file(f.path())?; } }
+    let mut extensions = 0;
+    for (n, (id, url)) in info.project["extensionURLs"].as_object().into_iter().flatten().enumerate() {
+        match url.as_str().and_then(fetch) {
+            Some(code) => {
+                let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                fs::write(out.join(format!("ext/{n:02}_{safe}.js")), code)?;
+                extensions += 1;
+            }
+            None => notes.push(format!("Extensão '{id}' não pôde ser baixada; os blocos dela ficarão sem efeito.")),
+        }
+    }
+    for (name, text) in RUNTIME {
+        let mut text = text.to_string();
+        if *name == "Cargo.toml" && extensions > 0 { text = text.replace("[features]\n", "[features]\ndefault = [\"ext\"]\n"); }
+        fs::write(out.join(name), text)?;
+    }
+    for (name, data) in fonts(info) { fs::write(out.join("fonts").join(name), data)?; }
+    fs::write(out.join("ext/.gitkeep"), "")?;
+    fs::write(out.join("title.txt"), title)?;
+    fs::write(out.join(".github/workflows/build.yml"), include_str!("../.github/workflows/build.yml"))?;
+    fs::copy(input, out.join("project.sb"))?;
+    Ok(notes)
+}
