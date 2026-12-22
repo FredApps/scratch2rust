@@ -1,4 +1,4 @@
-mod audio; mod compile; mod ext; mod load; mod sb2; mod sb3; mod stage; mod ui; mod value; mod vm;
+mod audio; mod compile; mod ext; mod flash; mod music; mod music_tables; mod load; mod sb2; mod sb3; mod stage; mod ui; mod value; mod vm;
 use macroquad::prelude::*;
 use serde_json::Value as J;
 use std::{collections::HashMap, rc::Rc, sync::{atomic::{AtomicUsize, Ordering}, Arc}};
@@ -35,7 +35,8 @@ fn build(mut l: load::Loaded) -> World {
             if kind == "procDef" {
                 procs.insert(head[1].as_str().unwrap_or("").to_string(), compile::Proc { code, warp: head[4].as_bool().unwrap_or(false) });
             } else {
-                let arg = if kind == "whenKeyPressed" { key_name(&Val::from_json(&head[1])) } else { head[1].as_str().unwrap_or("").to_string() };
+                let arg = if kind == "whenSensorGreaterThan" { format!("{}:{}", head[1].as_str().unwrap_or("").to_lowercase(), Val::from_json(&head[2]).num()) }
+                    else if kind == "whenKeyPressed" { key_name(&Val::from_json(&head[1])) } else { head[1].as_str().unwrap_or("").to_string() };
                 w.hats.push(Hat { kind: kind.into(), arg, target: i, code });
             }
         }
@@ -46,7 +47,7 @@ fn build(mut l: load::Loaded) -> World {
         w.insts.push(Inst { target: i, x: num("scratchX", 0.), y: num("scratchY", 0.), dir: num("direction", 90.), size: num("scale", 1.) * 100.,
             visible: i == 0 || t["visible"].as_bool().unwrap_or(true), costume: num("currentCostumeIndex", 0.) as usize,
             style: match t["rotationStyle"].as_str() { Some("leftRight") => 1, Some("none") => 2, _ => 0 },
-            fx: [0.; 7], vars: vec![], lists: vec![], say: None, pen: Default::default(), volume: 100., pitch: 0., pan: 0., alive: true, clone: false });
+            fx: [0.; 7], vars: vec![], lists: vec![], say: None, pen: Default::default(), volume: 100., instrument: 1, pitch: 0., pan: 0., alive: true, clone: false });
         if i > 0 { layers.push((t["indexInLibrary"].as_i64().unwrap_or(i as i64), i)); }
     }
     // no SB2 a ordem de desenho é a ordem em children; no SB3 já vem ordenado por layerOrder
@@ -80,12 +81,15 @@ fn handle_input(w: &mut World, o: Vec2, z: f32) {
     let (mx, my) = mouse_position();
     w.input.mouse = ((((mx - o.x) / z) as f64 - 240.).clamp(-240., 240.), (180. - ((my - o.y) / z) as f64).clamp(-180., 180.));
     w.input.mouse_down = is_mouse_button_down(MouseButton::Left) && my >= BAR;
+    w.input.clicked |= is_mouse_button_pressed(MouseButton::Left) && my >= BAR;
+    w.input.mouse_down |= w.input.clicked;
     let name = |k: KeyCode| -> Option<String> {
         let d = format!("{k:?}");
         Some(match k { KeyCode::Space => "space".into(), KeyCode::Left => "left arrow".into(), KeyCode::Right => "right arrow".into(), KeyCode::Up => "up arrow".into(), KeyCode::Down => "down arrow".into(), KeyCode::Enter | KeyCode::KpEnter => "enter".into(),
             _ => { let c = d.strip_prefix("Key").filter(|c| c.len() == 1).map(str::to_lowercase).or_else(|| if d.len() == 1 { Some(d.to_lowercase()) } else { d.strip_prefix("Kp").filter(|c| c.len() == 1).map(String::from) }); return c } })
     };
-    w.input.keys = get_keys_down().into_iter().filter_map(name).collect();
+    w.input.tapped.extend(get_keys_pressed().into_iter().filter_map(name));
+    w.input.keys = get_keys_down().into_iter().filter_map(name).chain(w.input.tapped.iter().cloned()).collect();
     if w.asking.is_some() {
         while let Some(c) = get_char_pressed() { if !c.is_control() { w.typed.push(c) } }
         if is_key_pressed(KeyCode::Backspace) { w.typed.pop(); }
@@ -145,7 +149,7 @@ async fn main() {
         if is_key_pressed(KeyCode::F11) { static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); set_fullscreen(!FULL.fetch_xor(true, Ordering::Relaxed)); }
         // lógica fixa em 30 passos por segundo, independente da taxa do monitor
         acc = (acc + get_frame_time() as f64).min(0.1);
-        while acc >= 1. / 30. { acc -= 1. / 30.; world.now = get_time(); world.tick(&get_time); ticks += 1; }
+        while acc >= 1. / 30. { acc -= 1. / 30.; world.now = get_time(); world.tick(&get_time); ticks += 1; world.input.clicked = false; world.input.tapped.clear(); }
         if world.missing.len() > reported { reported = world.missing.len(); eprintln!("Sem suporte: {:?}", world.missing); }
 
         clear_background(BLACK);

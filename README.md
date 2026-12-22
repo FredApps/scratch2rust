@@ -1,28 +1,40 @@
 # Scratch2Rust
 
-Converte SB2, SB3 e PMP em um player nativo escrito em Rust (sem WebView).
+Converts Scratch 2 (`.sb2`), Scratch 3 / TurboWarp (`.sb3`) and PenguinMod (`.pmp`) projects into a native Rust player. No WebView.
 
-## Uso
-    cargo run --release                                  # janela
-    cargo run --release -- projeto.sb2 pasta-de-saida    # sem janela
+## Usage
 
-Na pasta gerada: `cargo run --release`. F11 alterna tela cheia.
-A pasta `runtime/` é o modelo copiado na exportação (não compila sozinha: falta `project.sb`).
+    cargo run --release                                   # GUI
+    cargo run --release -- project.sb2 output-folder      # command line
 
-Linux: `libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev` (e `libgtk-3-dev` para o conversor).
-Projetos com extensões precisam de um compilador C (motor QuickJS).
+Then, inside the generated folder: `cargo run --release`. F11 toggles fullscreen.
 
-## Fidelidade
-- SB2: gradientes e `viewBox` como no scratch-flash; monitores como `Watcher.as`.
-- SB3/PMP: monitores como o `monitor.css` do scratch-gui.
-- Fontes do text2svg escolhidas pelo formato; só as usadas são embutidas.
+`runtime/` is the template copied on export; it does not build on its own (it needs `project.sb`).
 
-## Ainda falta
-- Importar HTML do TurboWarp Packager; Android; ícone, empresa, DEB e AppImage; baixar o Rust pelo app.
-- Blocos de música (notas/tambores), vídeo, microfone, texto para fala, tradução e variáveis na nuvem.
-- Extensões que usam DOM, rede, Promises ou a VM do Scratch; a maioria dos blocos exclusivos do PenguinMod.
-- Colisão não considera efeitos que deformam (olho de peixe, redemoinho etc.).
+## Requirements
 
-## Referências
-Comportamento reimplementado a partir da leitura do scratch-flash (GPLv2), scratch-gui e scratch-vm.
-Confira essas licenças antes de distribuir.
+- Rust (https://rustup.rs).
+- Linux: `libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev` (plus `libgtk-3-dev` for the converter).
+- Projects with custom extensions need a C compiler (QuickJS engine).
+
+## Fidelity
+
+- SB2: gradients, outlines, `viewBox` handling, monitors and music follow scratch-flash.
+- SB3/PMP: monitors follow scratch-gui and music follows the scratch-vm music extension.
+- Fonts are chosen by project format. Only the fonts in use are embedded.
+- Instrument samples are embedded only when the project has music blocks.
+
+## Known limitations
+
+- No import of TurboWarp Packager HTML, no Android target, no icon/company settings, no DEB/AppImage packaging.
+- No video, microphone, text to speech, translate or cloud variables.
+- Extensions that need the DOM, network, Promises or the Scratch VM do not work. Most PenguinMod-only blocks are missing.
+- Collision ignores distorting effects (fisheye, whirl, etc.).
+- It is an interpreter, not a compiler like TurboWarp.
+
+## Credits and licenses
+
+Behavior was reimplemented by reading [scratch-flash](https://github.com/scratchfoundation/scratch-flash) (GPLv2), scratch-gui, scratch-vm and scratch-svg-renderer.
+The instrument and drum samples in `assets/music/` come from scratch-flash (created for Scratch by Paul Madden) and scratch-vm.
+Fonts come from [text2svg](https://github.com/mildannerofc/text2svg).
+Check these licenses before distributing the converter or an exported game.

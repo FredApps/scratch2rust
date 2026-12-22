@@ -41,6 +41,10 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("data_insertatlist","insert:at:ofList:","ITEM INDEX LIST"),("data_replaceitemoflist","setLine:ofList:to:","INDEX LIST ITEM"),
     ("data_itemoflist","getLine:ofList:","INDEX LIST"),("data_itemnumoflist","itemNum","ITEM LIST"),("data_lengthoflist","lineCountOfList:","LIST"),
     ("data_listcontainsitem","list:contains:","LIST ITEM"),("data_showlist","showList:","LIST"),("data_hidelist","hideList:","LIST"),
+    ("music_playDrumForBeats","playDrum","DRUM BEATS"),("music_midiPlayDrumForBeats","drum:duration:elapsed:from:","DRUM BEATS"),
+    ("music_playNoteForBeats","noteOn:duration:elapsed:from:","NOTE BEATS"),("music_setInstrument","instrument:","INSTRUMENT"),
+    ("music_midiSetInstrument","midiInstrument:","INSTRUMENT"),("music_restForBeats","rest:elapsed:from:","BEATS"),
+    ("music_setTempo","setTempoTo:","TEMPO"),("music_changeTempo","changeTempoBy:","TEMPO"),("music_getTempo","tempo",""),
     ("pen_clear","clearPenTrails",""),("pen_stamp","stampCostume",""),("pen_penDown","putPenDown",""),("pen_penUp","putPenUp",""),
     ("pen_setPenColorToColor","penColor:","COLOR"),("pen_changePenSizeBy","changePenSizeBy:","SIZE"),("pen_setPenSizeTo","penSize:","SIZE"),
     ("pen_setPenColorParamTo","setPenParam","COLOR_PARAM VALUE"),("pen_changePenColorParamBy","changePenParam","COLOR_PARAM VALUE"),
@@ -133,6 +137,7 @@ pub fn convert(p: &J) -> J {
                 "event_whenthisspriteclicked" | "event_whenstageclicked" => json!(["whenClicked"]),
                 "event_whenbackdropswitchesto" => json!(["whenSceneStarts", field(b, "BACKDROP")]),
                 "control_start_as_clone" => json!(["whenCloned"]),
+                "event_whengreaterthan" => json!(["whenSensorGreaterThan", field(b, "WHENGREATERTHANMENU"), input(blocks, b, "VALUE")]),
                 "procedures_definition" => {
                     let proto = &blocks[b["inputs"]["custom_block"][1].as_str().unwrap_or("")]["mutation"];
                     let names: J = serde_json::from_str(proto["argumentnames"].as_str().unwrap_or("[]")).unwrap_or(json!([]));

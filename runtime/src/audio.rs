@@ -2,8 +2,19 @@ use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::{io::Cursor, sync::Arc, time::Duration};
 
 #[derive(Clone)]
-pub struct Clip { channels: usize, rate: u32, data: Arc<[i16]> }
+pub struct Clip { pub channels: usize, pub rate: u32, pub data: Arc<[i16]> }
 impl Clip {
+    pub fn mono(rate: u32, data: Vec<i16>) -> Clip { Clip { channels: 1, rate, data: data.into() } }
+    pub fn truncate(&mut self, frames: usize) {
+        let n = frames * self.channels;
+        if n > 0 && n < self.data.len() { self.data = self.data[..n].into(); }
+    }
+    /// Amostra interpolada do primeiro canal.
+    pub fn at(&self, frame: f64) -> f64 {
+        let i = frame as usize;
+        let get = |i: usize| self.data.get(i * self.channels).map_or(0., |&v| v as f64);
+        get(i) + (frame - i as f64) * (get(i + 1) - get(i))
+    }
     /// Decodifica WAV (PCM/ADPCM), MP3 ou OGG no carregamento; som inválido vira silêncio.
     pub fn decode(bytes: Vec<u8>) -> Clip {
         match Decoder::new(Cursor::new(bytes)) {
@@ -34,16 +45,25 @@ pub struct Audio { out: Option<(OutputStream, OutputStreamHandle)>, pub clips: V
 impl Audio {
     pub fn new(clips: Vec<Clip>) -> Audio { Audio { out: OutputStream::try_default().ok(), clips, active: vec![], next: 0 } }
     pub fn play(&mut self, clip: usize, owner: usize, volume: f64, pitch: f64, pan: f64) -> u64 {
-        self.next += 1;
         // o Scratch reinicia o mesmo som do mesmo ator
         self.active.retain(|a| !a.3.empty() && !(a.1 == owner && a.2 == clip));
+        let data = self.clips[clip].clone();
+        self.start(data, owner, clip, volume, pitch, pan)
+    }
+    /// Notas musicais se sobrepõem livremente.
+    pub fn play_note(&mut self, clip: Clip, owner: usize, volume: f64) {
+        self.active.retain(|a| !a.3.empty());
+        if self.active.len() < 64 { self.start(clip, owner, usize::MAX, volume, 0., 0.); }
+    }
+    fn start(&mut self, clip: Clip, owner: usize, tag: usize, volume: f64, pitch: f64, pan: f64) -> u64 {
+        self.next += 1;
         let Some((_, handle)) = &self.out else { return self.next };
         if let Ok(sink) = Sink::try_new(handle) {
             let p = (pan as f32 / 100.).clamp(-1., 1.);
             sink.set_volume(volume as f32 / 100.);
             sink.set_speed(2f32.powf(pitch as f32 / 120.));
-            sink.append(Play { clip: self.clips[clip].clone(), pos: 0, gain: [(1. - p).min(1.), (1. + p).min(1.)] });
-            self.active.push((self.next, owner, clip, sink));
+            sink.append(Play { clip, pos: 0, gain: [(1. - p).min(1.), (1. + p).min(1.)] });
+            self.active.push((self.next, owner, tag, sink));
         }
         self.next
     }

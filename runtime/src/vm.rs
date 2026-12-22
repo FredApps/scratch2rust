@@ -11,7 +11,7 @@ pub struct Inst {
     pub target: usize, pub x: f64, pub y: f64, pub dir: f64, pub size: f64, pub visible: bool, pub costume: usize,
     pub style: u8, // 0 girar, 1 esquerda-direita, 2 não girar
     pub fx: [f64; 7], pub vars: Vec<(String, Val)>, pub lists: Vec<(String, Vec<Val>)>,
-    pub say: Option<(String, bool, u64)>, pub pen: Pen, pub volume: f64, pub pitch: f64, pub pan: f64,
+    pub say: Option<(String, bool, u64)>, pub pen: Pen, pub volume: f64, pub instrument: usize, pub pitch: f64, pub pan: f64,
     pub alive: bool, pub clone: bool,
 }
 pub const FX: [&str; 7] = ["color", "fisheye", "whirl", "pixelate", "mosaic", "brightness", "ghost"];
@@ -25,7 +25,7 @@ impl Thread {
 }
 
 #[derive(Default)]
-pub struct Input { pub mouse: (f64, f64), pub mouse_down: bool, pub keys: HashSet<String> }
+pub struct Input { pub mouse: (f64, f64), pub mouse_down: bool, pub keys: HashSet<String>, pub clicked: bool, pub tapped: Vec<String> }
 
 /// mode: 1 normal, 2 grande, 3 controle deslizante. `list` indica monitor de lista.
 pub struct Monitor { pub inst: usize, pub idx: usize, pub list: bool, pub label: String, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub mode: u8, pub min: f64, pub max: f64, pub visible: bool }
@@ -34,7 +34,7 @@ pub struct World {
     pub targets: Vec<Target>, pub insts: Vec<Inst>, pub order: Vec<usize>, pub hats: Vec<Hat>, pub threads: Vec<Thread>,
     pub input: Input, pub audio: Audio, pub ext: Ext, pub monitors: Vec<Monitor>, pub pen_layer: stage::PenLayer,
     pub answer: String, pub asking: Option<(usize, String)>, pub typed: String,
-    pub sb3: bool, pub missing: HashSet<String>, pub now: f64, pub timer0: f64, pub redraw: bool, pub tempo: f64,
+    pub sb3: bool, pub music: crate::music::Music, edges: HashSet<usize>, pub missing: HashSet<String>, pub now: f64, pub timer0: f64, pub redraw: bool, pub tempo: f64,
     next_id: u64, seed: u64, turbo_stop: bool,
 }
 
@@ -42,7 +42,7 @@ impl World {
     pub fn new(audio: Audio, ext: Ext) -> World {
         World { targets: vec![], insts: vec![], order: vec![], hats: vec![], threads: vec![], input: Input::default(), audio, ext,
             monitors: vec![], pen_layer: stage::PenLayer::new(), answer: String::new(), asking: None, typed: String::new(),
-            sb3: false, missing: HashSet::new(), now: 0., timer0: 0., redraw: false, tempo: 60., next_id: 1, seed: 0x9E3779B97F4A7C15, turbo_stop: false }
+            sb3: false, music: Default::default(), edges: HashSet::new(), missing: HashSet::new(), now: 0., timer0: 0., redraw: false, tempo: 60., next_id: 1, seed: 0x9E3779B97F4A7C15, turbo_stop: false }
     }
     fn rand(&mut self) -> f64 {
         self.seed ^= self.seed << 13; self.seed ^= self.seed >> 7; self.seed ^= self.seed << 17;
@@ -69,6 +69,9 @@ impl World {
         ids
     }
 
+    /// O script em execução foi substituído por uma nova cópia?
+    fn restarted(&self, t: &Thread) -> bool { self.threads.iter().any(|o| o.hat == t.hat && o.inst == t.inst && o.id != t.id && !o.dead) }
+
     pub fn green_flag(&mut self) {
         self.stop_all();
         self.timer0 = self.now;
@@ -76,7 +79,12 @@ impl World {
     }
     pub fn stop_all(&mut self) {
         self.threads.iter_mut().for_each(|t| t.dead = true);
-        for i in 0..self.insts.len() { self.insts[i].say = None; if self.insts[i].clone { self.remove(i); } }
+        for i in 0..self.insts.len() {
+            let s = &mut self.insts[i];
+            s.say = None; s.fx = [0.; 7]; s.pitch = 0.; s.pan = 0.;
+            if s.clone { self.remove(i); }
+        }
+        self.edges.clear();
         self.audio.stop_all();
         self.asking = None;
     }
@@ -91,6 +99,14 @@ impl World {
         self.redraw = false;
         self.turbo_stop = false;
         let begin = clock();
+        // "quando cronômetro > N": dispara ao passar do valor
+        for h in 0..self.hats.len() {
+            if self.hats[h].kind != "whenSensorGreaterThan" { continue; }
+            let Some(("timer", limit)) = self.hats[h].arg.split_once(':') else { continue };
+            let above = self.now - self.timer0 > limit.parse().unwrap_or(f64::MAX);
+            if !above { self.edges.remove(&h); }
+            else if self.edges.insert(h) { let arg = self.hats[h].arg.clone(); self.start("whenSensorGreaterThan", Some(&arg), None, false); }
+        }
         loop {
             let mut ran = false;
             let mut i = 0;
@@ -284,12 +300,28 @@ impl World {
             "goLayers" => { let dir = s!(0); let v = n!(1) as i64; self.layer(i, if &*dir == "backward" { -v } else { v }) }
             "say:" | "think:" => { let v = s!(0); self.say(i, &v, op == "think:"); }
             "say:duration:elapsed:from:" | "think:duration:elapsed:from:" => {
-                let v = s!(0); let d = n!(1); self.say(i, &v, op.starts_with("think"));
+                let v = s!(0); let d = n!(1); let mine = self.say(i, &v, op.starts_with("think"));
                 // apaga o balão ao terminar a espera
                 t.wait = Wait::Until(self.now + d);
-                let clear: Rc<[Ins]> = vec![Ins::Cmd("say:".into(), Box::new([Expr::Lit(Val::s(""))]))].into();
+                let clear: Rc<[Ins]> = vec![Ins::Cmd("endSay".into(), Box::new([Expr::Lit(Val::N(mine as f64))]))].into();
                 t.calls.push(Call { ret_pc: t.pc, code: std::mem::replace(&mut t.code, clear), params: vec![], warp: t.warp, loops: t.loops.len() });
                 t.pc = 0; return Some(true);
+            }
+            "endSay" => { let id = n!(0); if self.insts[i].say.as_ref().is_some_and(|x| x.2 as f64 == id) { self.say(i, "", false); } }
+            // música
+            "noteOn:duration:elapsed:from:" | "playDrum" | "drum:duration:elapsed:from:" => {
+                let v = n!(0);
+                let secs = n!(1).clamp(0., 100.) * 60. / self.tempo;
+                let s = &self.insts[i];
+                let clip = if op.starts_with("noteOn") { self.music.note(self.sb3, s.instrument, v, secs) }
+                    else { self.music.drum(self.sb3, op.starts_with("drum:"), v.round() as i64, secs) };
+                if let Some(c) = clip { self.audio.play_note(c, i, s.volume) }
+                t.wait = Wait::Until(self.now + secs); return Some(true)
+            }
+            "instrument:" | "midiInstrument:" => {
+                let v = n!(0).round() as i64;
+                self.insts[i].instrument = if op == "instrument:" { if self.sb3 { (v - 1).rem_euclid(21) as usize + 1 } else { v.clamp(1, 21) as usize } }
+                    else { crate::music_tables::MIDI_MAP[(v - 1).clamp(0, 127) as usize] as usize };
             }
             // som
             "playSound:" | "doPlaySoundAndWait" => {
@@ -313,8 +345,8 @@ impl World {
             "changeTempoBy:" => self.tempo = (self.tempo + n!(0)).clamp(20., 500.),
             "rest:elapsed:from:" => { t.wait = Wait::Until(self.now + n!(0) * 60. / self.tempo); return Some(true) }
             // eventos e controle
-            "broadcast:" => { let m = s!(0); self.start("whenIReceive", Some(&m), None, true); }
-            "doBroadcastAndWait" => { let m = s!(0); let ids = self.start("whenIReceive", Some(&m), None, true); t.wait = Wait::Threads(ids); return Some(true) }
+            "broadcast:" => { let m = s!(0); if self.start("whenIReceive", Some(&m), None, true).len() > 0 && self.restarted(t) { return Some(false) } }
+            "doBroadcastAndWait" => { let m = s!(0); let ids = self.start("whenIReceive", Some(&m), None, true); if self.restarted(t) { return Some(false) } t.wait = Wait::Threads(ids); return Some(true) }
             "wait:elapsed:from:" => { let d = n!(0); t.wait = Wait::Until(self.now + d.max(0.)); self.redraw = true; return Some(true) }
             "stopScripts" => match &*s!(0) {
                 "all" => { self.stop_all(); return Some(false) }

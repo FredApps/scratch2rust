@@ -6,12 +6,12 @@ include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
 
 macro_rules! files { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../runtime/", $f)))),*] } }
 const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "build.rs", "src/main.rs", "src/value.rs", "src/sb2.rs", "src/sb3.rs", "src/compile.rs",
-    "src/vm.rs", "src/stage.rs", "src/ui.rs", "src/audio.rs", "src/ext.rs", "src/load.rs");
+    "src/vm.rs", "src/stage.rs", "src/ui.rs", "src/audio.rs", "src/music.rs", "src/music_tables.rs", "src/flash.rs", "src/ext.rs", "src/load.rs");
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Kind { Sb2, Sb3, Pmp }
 
-pub struct Info { pub kind: Kind, pub project: J, svg: String }
+pub struct Info { pub kind: Kind, pub project: J, svg: String, music: bool }
 
 pub fn inspect(path: &Path) -> Result<Info, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
@@ -25,7 +25,8 @@ pub fn inspect(path: &Path) -> Result<Info, String> {
     let project: J = serde_json::from_str(&json).map_err(|e| format!("project.json inválido: {e}"))?;
     let penguin = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmp")) || project["meta"]["platform"]["name"] == "PenguinMod";
     let kind = if project.get("targets").is_none() { Kind::Sb2 } else if penguin { Kind::Pmp } else { Kind::Sb3 };
-    Ok(Info { kind, project, svg })
+    let music = ["\"playDrum\"", "\"noteOn:duration", "\"drum:duration", "\"music_play", "\"music_midiPlay"].iter().any(|k| json.contains(k));
+    Ok(Info { kind, project, svg, music })
 }
 
 /// Fontes do editor de origem: a da interface e as citadas nos SVGs.
@@ -74,9 +75,9 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
 /// Retorna avisos para mostrar ao usuário.
 pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<Vec<String>> {
     let mut notes = vec![];
-    for dir in ["src", "fonts", "ext", ".github/workflows"] { fs::create_dir_all(out.join(dir))?; }
+    for dir in ["src", "fonts", "ext", "music", ".github/workflows"] { fs::create_dir_all(out.join(dir))?; }
     // limpa sobras de uma exportação anterior
-    for dir in ["fonts", "ext"] { for f in fs::read_dir(out.join(dir))?.flatten() { fs::remove_file(f.path())?; } }
+    for dir in ["fonts", "ext", "music"] { for f in fs::read_dir(out.join(dir))?.flatten() { fs::remove_file(f.path())?; } }
     let mut extensions = 0;
     for (n, (id, url)) in info.project["extensionURLs"].as_object().into_iter().flatten().enumerate() {
         match url.as_str().and_then(fetch) {
@@ -94,6 +95,11 @@ pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<
         fs::write(out.join(name), text)?;
     }
     for (name, data) in fonts(info) { fs::write(out.join("fonts").join(name), data)?; }
+    // amostras de instrumentos só quando o projeto tem blocos de música
+    if info.music {
+        let pack = if info.kind == Kind::Sb2 { "sb2" } else { "sb3" };
+        for (_, name, data) in MUSIC.iter().filter(|m| m.0 == pack) { fs::write(out.join("music").join(name), data)?; }
+    }
     fs::write(out.join("ext/.gitkeep"), "")?;
     fs::write(out.join("title.txt"), title)?;
     fs::write(out.join(".github/workflows/build.yml"), include_str!("../.github/workflows/build.yml"))?;

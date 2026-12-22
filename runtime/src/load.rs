@@ -32,22 +32,6 @@ fn fonts(system: bool) -> (Arc<usvg::fontdb::Database>, Vec<(String, String)>) {
     (Arc::new(db), alias)
 }
 
-/// O Scratch 2 (Flash) desenha diferente do padrão SVG; reproduz SVGImportPath/SVGPath.
-fn flash_fixes(text: &mut String) {
-    // ignora o viewBox: o centro da fantasia está nas coordenadas do desenho
-    if let Some(a) = text.find(" viewBox=\"") {
-        if let Some(n) = text[a + 10..].find('"') { text.replace_range(a..a + 11 + n, ""); }
-    }
-    // em linearGradient, x2 ausente vale 0 (no padrão SVG vale 100%)
-    let mut at = 0;
-    while let Some(p) = text[at..].find("<linearGradient") {
-        let start = at + p;
-        let end = text[start..].find('>').map_or(text.len(), |e| start + e);
-        if !text[start..end].contains(" x2=") { text.insert_str(start + 15, " x2=\"0\""); }
-        at = start + 15;
-    }
-}
-
 fn svg(data: &[u8], cx: f64, cy: f64, opt: &usvg::Options, alias: &[(String, String)], sb3: bool) -> Option<Bitmap> {
     let mut text = String::from_utf8_lossy(data).into_owned();
     if text.contains("font-family") {
@@ -55,7 +39,7 @@ fn svg(data: &[u8], cx: f64, cy: f64, opt: &usvg::Options, alias: &[(String, Str
             for q in [format!("font-family=\"{from}\""), format!("font-family=\"'{from}'\"")] { text = text.replace(&q, &format!("font-family=\"{to}\"")); }
         }
     }
-    if !sb3 { flash_fixes(&mut text); }
+    if !sb3 { text = crate::flash::fix(&text); }
     let tree = usvg::Tree::from_str(&text, opt).ok()?;
     // inclui desenhos que passam da área declarada (comum em SVG do Scratch 2)
     let (size, b) = (tree.size(), tree.root().abs_stroke_bounding_box());
@@ -133,7 +117,11 @@ pub fn load(data: &[u8], done: &AtomicUsize, total: &AtomicUsize) -> Result<Load
         }
         bmp.unwrap_or(Bitmap { rgba: vec![0; 4], w: 1, h: 1, cx: 0., cy: 0., res: 1., smooth: false, vector: None })
     });
-    let clips = parallel(&sounds, done, |(_, s)| Clip::decode(get(sb2::asset_names(s, "md5", "soundID")).to_vec()));
+    let clips = parallel(&sounds, done, |(_, s)| {
+        let mut clip = Clip::decode(get(sb2::asset_names(s, "md5", "soundID")).to_vec());
+        if let Some(n) = s["sampleCount"].as_u64().filter(|_| !sb3) { clip.truncate(n as usize); }
+        clip
+    });
 
     let mut bitmaps: Vec<Vec<_>> = list.iter().map(|_| vec![]).collect();
     for ((t, c), b) in costumes.iter().zip(decoded) { bitmaps[*t].push((c["costumeName"].as_str().unwrap_or("").to_string(), b)); }

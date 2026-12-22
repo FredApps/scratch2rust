@@ -3,7 +3,7 @@ use std::{env, fs, path::Path};
 fn main() {
     let root = env::var("CARGO_MANIFEST_DIR").unwrap();
     let mut out = String::new();
-    for (name, dir) in [("FONTS", "fonts"), ("EXTS", "ext")] {
+    for (name, dir) in [("FONTS", "fonts"), ("EXTS", "ext"), ("MUSIC", "music")] {
         println!("cargo:rerun-if-changed={dir}");
         out += &format!("pub static {name}: &[(&str, &[u8])] = &[\n");
         let mut files: Vec<_> = fs::read_dir(Path::new(&root).join(dir)).into_iter().flatten().flatten().map(|e| e.path()).collect();
