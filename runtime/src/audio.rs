@@ -56,7 +56,7 @@ impl Audio {
     fn finished(a: &(u64, usize, usize, Option<Sink>)) -> bool { a.3.as_ref().is_some_and(|s| s.empty()) }
     pub fn play(&mut self, clip: usize, owner: usize, volume: f64, pitch: f64, pan: f64) -> u64 {
         // o Scratch reinicia o mesmo som do mesmo ator
-        self.active.retain(|a| !(a.3.empty() || a.1 == owner && a.2 == clip));
+        self.active.retain(|a| !Self::finished(a) && !(a.1 == owner && a.2 == clip));
         let data = self.clips[clip].clone();
         self.start(data, owner, clip, volume, pitch, pan)
     }
