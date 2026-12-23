@@ -11,11 +11,22 @@ fn compile(dir: &Path) -> String {
 }
 
 #[derive(Default)]
-struct App { input: Option<(PathBuf, export::Info)>, title: String, out: Option<PathBuf>, log: String, job: Option<mpsc::Receiver<String>> }
+struct App { input: Option<(PathBuf, export::Info)>, title: String, out: Option<PathBuf>, log: String, job: Option<mpsc::Receiver<String>>, export_job: Option<mpsc::Receiver<Result<(PathBuf, Vec<String>), String>>> }
 
 impl eframe::App for App {
     fn update(&mut self, c: &egui::Context, _: &mut eframe::Frame) {
         if let Some(msg) = self.job.as_ref().and_then(|j| j.try_recv().ok()) { self.log = msg; self.job = None; }
+        if matches!(self.export_job.as_ref().map(|j| j.try_recv()), Some(Err(mpsc::TryRecvError::Disconnected))) {
+            self.export_job = None;
+            self.log = "A exportação falhou.".into();
+        }
+        if let Some(done) = self.export_job.as_ref().and_then(|j| j.try_recv().ok()) {
+            self.export_job = None;
+            match done {
+                Ok((out, notes)) => { self.log = format!("Fonte em {}\n{}", out.display(), notes.join("\n")); self.out = Some(out); }
+                Err(e) => self.log = e,
+            }
+        }
         egui::CentralPanel::default().show(c, |ui| {
             ui.heading("Scratch2Rust");
             if ui.button("1. Importar projeto").clicked() {
@@ -32,15 +43,23 @@ impl eframe::App for App {
                 }
             }
             ui.horizontal(|ui| { ui.label("Título da janela:"); ui.text_edit_singleline(&mut self.title); });
-            let idle = self.job.is_none();
+            let idle = self.job.is_none() && self.export_job.is_none();
             if ui.add_enabled(idle && self.input.is_some(), egui::Button::new("2. Converter e salvar código-fonte")).clicked() {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    // Export can block for up to 30 s per extension download, so
+                    // it runs on a background thread like compilation does.
                     let out = d.join("jogo-rust");
-                    let (path, info) = self.input.as_ref().unwrap();
-                    self.log = match export::export(path, info, &self.title, &out) {
-                        Ok(notes) => { let m = format!("Fonte em {}\n{}", out.display(), notes.join("\n")); self.out = Some(out); m }
-                        Err(e) => e.to_string(),
-                    };
+                    let (path, info) = self.input.clone().unwrap();
+                    let title = self.title.clone();
+                    let (tx, rx) = mpsc::channel();
+                    let ctx = c.clone();
+                    std::thread::spawn(move || {
+                        let done = export::export(&path, &info, &title, &out).map(|n| (out, n)).map_err(|e| e.to_string());
+                        let _ = tx.send(done);
+                        ctx.request_repaint();
+                    });
+                    self.export_job = Some(rx);
+                    self.log = "Exportando...".into();
                 }
             }
             if ui.add_enabled(idle && self.out.is_some(), egui::Button::new(format!("3. Compilar para {}", std::env::consts::OS))).clicked() {
@@ -50,7 +69,7 @@ impl eframe::App for App {
                 self.job = Some(rx);
                 self.log = "Compilando (a primeira vez demora alguns minutos)...".into();
             }
-            if self.job.is_some() { ui.spinner(); }
+            if self.job.is_some() || self.export_job.is_some() { ui.spinner(); }
             ui.label("Outros sistemas: envie a pasta ao GitHub (Actions compila).");
             egui::ScrollArea::vertical().show(ui, |ui| ui.label(&self.log));
         });
@@ -60,6 +79,10 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     // modo sem janela: scratch2rust projeto.sb2 pasta-de-saida
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() && args.len() != 2 {
+        eprintln!("Uso: scratch2rust [projeto.sb2|projeto.sb3|projeto.pmp pasta-de-saida]");
+        std::process::exit(2);
+    }
     if let [input, out] = &args[..] {
         let input = Path::new(input);
         let result = export::inspect(input).and_then(|i| {

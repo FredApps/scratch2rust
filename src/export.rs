@@ -11,6 +11,7 @@ const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "build.rs", "src/main.rs",
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Kind { Sb2, Sb3, Pmp }
 
+#[derive(Clone)]
 pub struct Info { pub kind: Kind, pub project: J, svg: String, music: bool }
 
 pub fn inspect(path: &Path) -> Result<Info, String> {
@@ -74,13 +75,30 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
 
 /// Retorna avisos para mostrar ao usuário.
 pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<Vec<String>> {
+    // Re-exporting from an export's own project.sb would truncate it to 0 bytes:
+    // fs::copy opens the destination (the same file) before reading the source.
+    if let (Ok(src), Ok(dst)) = (input.canonicalize(), out.join("project.sb").canonicalize()) {
+        if src == dst { return Err(io::Error::new(io::ErrorKind::InvalidInput,
+            "A entrada é o project.sb da própria pasta de saída; escolha outra pasta.")); }
+    }
+    // Refuse to overwrite a folder that is not a previous export: export writes
+    // Cargo.toml, build.rs, src/*.rs and deletes files under fonts/ext/music.
+    let previous = out.join("project.sb").exists() && out.join("title.txt").exists();
+    if !previous && out.read_dir().is_ok_and(|mut d| d.next().is_some()) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+            "A pasta de saída já existe e não parece uma exportação anterior; escolha outra pasta."));
+    }
     let mut notes = vec![];
     for dir in ["src", "fonts", "ext", "music", ".github/workflows"] { fs::create_dir_all(out.join(dir))?; }
     // limpa sobras de uma exportação anterior
-    for dir in ["fonts", "ext", "music"] { for f in fs::read_dir(out.join(dir))?.flatten() { fs::remove_file(f.path())?; } }
+    for dir in ["fonts", "ext", "music"] { for f in fs::read_dir(out.join(dir))?.flatten() { if f.path().is_file() { fs::remove_file(f.path())?; } } }
     let mut extensions = 0;
     for (n, (id, url)) in info.project["extensionURLs"].as_object().into_iter().flatten().enumerate() {
         match url.as_str().and_then(fetch) {
+            // An empty/whitespace body (e.g. a 200 with no content) is not an
+            // extension; counting it would enable the ext feature for nothing.
+            Some(code) if code.iter().all(|b| b.is_ascii_whitespace()) =>
+                notes.push(format!("Extensão '{id}' veio vazia; os blocos dela ficarão sem efeito.")),
             Some(code) => {
                 let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
                 fs::write(out.join(format!("ext/{n:02}_{safe}.js")), code)?;
@@ -91,7 +109,17 @@ pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<
     }
     for (name, text) in RUNTIME {
         let mut text = text.to_string();
-        if *name == "Cargo.toml" && extensions > 0 { text = text.replace("[features]\n", "[features]\ndefault = [\"ext\"]\n"); }
+        if *name == "Cargo.toml" && extensions > 0 {
+            // The template is embedded with include_str!, so a Windows checkout
+            // with CRLF line endings contains "[features]\r\n" instead.
+            text = text.replace("[features]\r\n", "[features]\r\ndefault = [\"ext\"]\r\n");
+            if !text.contains("default = [\"ext\"]") {
+                text = text.replace("[features]\n", "[features]\ndefault = [\"ext\"]\n");
+            }
+            if !text.contains("default = [\"ext\"]") {
+                notes.push("Não foi possível ativar as extensões no Cargo.toml gerado.".into());
+            }
+        }
         fs::write(out.join(name), text)?;
     }
     for (name, data) in fonts(info) { fs::write(out.join("fonts").join(name), data)?; }
@@ -105,4 +133,35 @@ pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<
     fs::write(out.join(".github/workflows/build.yml"), include_str!("../.github/workflows/build.yml"))?;
     fs::copy(input, out.join("project.sb"))?;
     Ok(notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn info() -> Info { Info { kind: Kind::Sb3, project: serde_json::json!({}), svg: String::new(), music: false } }
+    fn temp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("scratch2rust-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+    #[test]
+    fn refuses_to_overwrite_a_folder_that_is_not_a_previous_export() {
+        let out = temp("overwrite");
+        fs::write(out.join("Cargo.toml"), "sentinel").unwrap();
+        let input = out.join("game.sb3");
+        fs::write(&input, "zip").unwrap();
+        assert!(export(&input, &info(), "t", &out).is_err());
+        assert_eq!(fs::read_to_string(out.join("Cargo.toml")).unwrap(), "sentinel");
+        let _ = fs::remove_dir_all(&out);
+    }
+    #[test]
+    fn refuses_to_reexport_from_its_own_project_sb() {
+        let out = temp("same-file");
+        fs::write(out.join("project.sb"), "original-bytes").unwrap();
+        fs::write(out.join("title.txt"), "t").unwrap();
+        assert!(export(&out.join("project.sb"), &info(), "t", &out).is_err());
+        assert_eq!(fs::read_to_string(out.join("project.sb")).unwrap(), "original-bytes");
+        let _ = fs::remove_dir_all(&out);
+    }
 }
