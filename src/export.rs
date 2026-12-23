@@ -20,7 +20,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            binary: target/release/project
+          - os: windows-latest
+            binary: target/release/project.exe
+          - os: macos-latest
+            binary: target/release/project
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -31,8 +37,8 @@ jobs:
         with:
           name: project-${{ matrix.os }}
           path: |
-            target/release/project*
-            projects/
+            ${{ matrix.binary }}
+            projects/project.sb
           if-no-files-found: error
 "#;
 
@@ -453,8 +459,10 @@ mod tests {
         let lock = fs::read_to_string(destination.join("Cargo.lock")).unwrap();
         assert!(lock.contains("name = \"project\"\nversion = \"2.3.4\""));
         let workflow = fs::read_to_string(destination.join(".github/workflows/build.yml")).unwrap();
-        assert!(workflow.contains("target/release/project*"));
-        assert!(workflow.contains("projects/"));
+        assert!(workflow.contains("target/release/project"));
+        assert!(workflow.contains("target/release/project.exe"));
+        assert!(workflow.contains("projects/project.sb"));
+        assert!(!workflow.contains("target/release/scratch2rust"));
         assert!(workflow.contains("if-no-files-found: error"));
         let resource = fs::read_to_string(destination.join("version.rc")).unwrap();
         assert!(resource.contains("CompanyName\", \"Scratch Studio"));
