@@ -4,6 +4,7 @@
 
 ### Added
 - Option to hide the console window of exported games on Windows (on by default).
+- ARM64 for GitHub actions (Claude Sonnet 5.6).
 
 ### Fixed
 - SB2 text is now placed like the Scratch 2 Flash player: `x`/`y` are ignored when the element has a `transform`, with per-font line metrics, multiple lines, no kerning, and Helvetica 18 as the default.
