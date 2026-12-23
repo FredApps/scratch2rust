@@ -70,4 +70,5 @@ impl Audio {
     pub fn playing(&self, id: u64) -> bool { self.active.iter().any(|a| a.0 == id && !a.3.empty()) }
     pub fn volume(&mut self, owner: usize, v: f64) { self.active.iter().filter(|a| a.1 == owner).for_each(|a| a.3.set_volume(v as f32 / 100.)) }
     pub fn stop_all(&mut self) { self.active.clear() }
+    pub fn stop_owner(&mut self, owner: usize) { self.active.retain(|a| a.1 != owner) }
 }

@@ -92,6 +92,12 @@ impl World {
         self.insts[i].alive = false;
         self.order.retain(|&o| o != i);
         self.threads.iter_mut().filter(|t| t.inst == i).for_each(|t| t.dead = true);
+        // The slot is reused by a later clone (possibly of another sprite):
+        // monitors and sounds keyed by this slot must not carry over, or the
+        // new clone inherits the old clone's monitor (indexing its own,
+        // possibly shorter, variable list) and its still-playing sounds.
+        self.monitors.retain(|m| m.inst != i);
+        self.audio.stop_owner(i);
     }
 
     /// Um passo lógico (30 por segundo, como no Scratch).
