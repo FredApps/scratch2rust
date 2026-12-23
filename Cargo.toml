@@ -2,6 +2,7 @@
 name = "scratch2rust"
 version = "1.0.0"
 edition = "2021"
+description = "Converts Scratch projects into native Rust players"
 
 [dependencies]
 eframe = "0.29"
@@ -11,3 +12,17 @@ serde_json = "1"
 
 [workspace]
 exclude = ["runtime"]
+
+[package.metadata.deb]
+name = "scratch2rust"
+maintainer = "mildannerofc <noreply@github.com>"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/scratch2rust", "usr/bin/", "755"],
+    ["packaging/linux/scratch2rust.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/scratch2rust.svg", "usr/share/icons/hicolor/scalable/apps/scratch2rust.svg", "644"],
+    ["README.md", "usr/share/doc/scratch2rust/README.md", "644"],
+    ["CHANGELOG.md", "usr/share/doc/scratch2rust/CHANGELOG.md", "644"],
+]
