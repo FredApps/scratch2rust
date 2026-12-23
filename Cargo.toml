@@ -25,4 +25,6 @@ assets = [
     ["packaging/linux/scratch2rust.svg", "usr/share/icons/hicolor/scalable/apps/scratch2rust.svg", "644"],
     ["README.md", "usr/share/doc/scratch2rust/README.md", "644"],
     ["CHANGELOG.md", "usr/share/doc/scratch2rust/CHANGELOG.md", "644"],
+    ["COPYING", "usr/share/doc/scratch2rust/COPYING", "644"],
+    ["NOTICE", "usr/share/doc/scratch2rust/NOTICE", "644"],
 ]

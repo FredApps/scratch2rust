@@ -1,0 +1,40 @@
+Scratch2Rust
+Copyright (C) 2026 mildannerofc
+
+This distribution is licensed under the GNU General Public License,
+version 2 only (GPL-2.0), as described in COPYING.
+
+Third-party components
+========================
+
+scratch-flash
+-------------
+
+The project states that some behavior was reimplemented from scratch-flash
+and that the instrument and drum samples in assets/music/ originate in
+scratch-flash, created for Scratch by Paul Madden.
+
+Upstream: https://github.com/scratchfoundation/scratch-flash
+License declared by the upstream repository: GNU General Public License,
+version 2 (GPL-2.0).
+
+scratch-vm
+----------
+
+Some instrument and drum samples in assets/music/ originate in scratch-vm.
+The project behavior is reimplemented from scratch-vm where applicable.
+
+Upstream: https://github.com/scratchfoundation/scratch-vm
+License declared by the upstream repository: GNU Affero General Public
+License, version 3 (AGPL-3.0).
+
+text2svg
+--------
+
+The fonts in assets/fonts/ come from text2svg.
+
+Upstream: https://github.com/mildannerofc/text2svg
+The upstream repository currently does not declare a license through its
+repository metadata. Individual font files may have separate upstream
+licensing terms. Distribution requires those terms to be verified before
+redistribution.
