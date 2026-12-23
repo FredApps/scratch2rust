@@ -5,7 +5,7 @@ use std::{fs, io::{self, Read}, path::Path, process::Command};
 include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
 
 macro_rules! files { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../runtime/", $f)))),*] } }
-const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "Cargo.lock", "build.rs", "src/main.rs", "src/value.rs", "src/sb2.rs", "src/sb3.rs", "src/compile.rs",
+const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "Cargo.lock", "build.rs", "options.json", "version.rc", "src/main.rs", "src/value.rs", "src/sb2.rs", "src/sb3.rs", "src/compile.rs",
     "src/vm.rs", "src/stage.rs", "src/ui.rs", "src/audio.rs", "src/music.rs", "src/music_tables.rs", "src/flash.rs", "src/ext.rs", "src/load.rs");
 
 /// Workflow written into exported games. The converter's own workflow cannot be
@@ -25,12 +25,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev libxkbcommon-dev pkg-config
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: jogo-${{ matrix.os }}
-          path: target/release/jogo*
+          name: project-${{ matrix.os }}
+          path: |
+            target/release/project*
+            projects/
           if-no-files-found: error
 "#;
 
@@ -39,6 +41,39 @@ pub enum Kind { Sb2, Sb3, Pmp }
 
 #[derive(Clone)]
 pub struct Info { pub kind: Kind, pub project: J, svg: String, music: bool }
+
+#[derive(Clone, PartialEq)]
+pub struct Options {
+    pub title: String,
+    pub version: String,
+    pub company: String,
+    pub description: String,
+    pub width: u32,
+    pub height: u32,
+    pub auto_start: bool,
+    pub fullscreen: bool,
+    pub show_controls: bool,
+    pub pause_button: bool,
+    pub hide_cursor: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            title: "Project".into(),
+            version: "1.0.0".into(),
+            company: String::new(),
+            description: String::new(),
+            width: 960,
+            height: 752,
+            auto_start: true,
+            fullscreen: false,
+            show_controls: true,
+            pause_button: true,
+            hide_cursor: false,
+        }
+    }
+}
 
 pub fn inspect(path: &Path) -> Result<Info, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
@@ -99,13 +134,130 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
     o.status.success().then_some(o.stdout)
 }
 
+fn validate_png(path: &Path, max_dimension: u32) -> io::Result<Vec<u8>> {
+    let data = fs::read(path)?;
+    if data.get(..8) != Some(b"\x89PNG\r\n\x1a\n") {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} não é um PNG válido.", path.display())));
+    }
+    if data.len() < 24 || &data[12..16] != b"IHDR" {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} não contém um cabeçalho PNG válido.", path.display())));
+    }
+    let width = u32::from_be_bytes(data[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(data[20..24].try_into().unwrap());
+    if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,
+            format!("As dimensões do PNG devem ficar entre 1 e {max_dimension} pixels: {}.", path.display())));
+    }
+    Ok(data)
+}
+
+fn json_options(options: &Options) -> io::Result<String> {
+    let value = serde_json::json!({
+        "title": options.title.trim(),
+        "version": options.version,
+        "company": options.company.trim(),
+        "description": options.description.trim(),
+        "width": options.width,
+        "height": options.height,
+        "auto_start": options.auto_start,
+        "fullscreen": options.fullscreen,
+        "show_controls": options.show_controls,
+        "pause_button": options.pause_button,
+        "hide_cursor": options.hide_cursor,
+    });
+    serde_json::to_string_pretty(&value).map_err(io::Error::other)
+}
+
+fn toml_string(value: &str) -> io::Result<String> {
+    serde_json::to_string(value).map_err(io::Error::other)
+}
+
+fn rc_escape(value: &str) -> String {
+    value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>()
+        .replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn version_resource(options: &Options, has_icon: bool) -> io::Result<String> {
+    let parts: Vec<u16> = options.version.split('.').map(|part| {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "A versão deve seguir o formato X.Y.Z, por exemplo 1.0.0."));
+        }
+        part.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Cada parte da versão deve ser menor que 65536."))
+    }).collect::<Result<_, _>>()?;
+    if parts.len() != 3 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "A versão deve seguir o formato X.Y.Z, por exemplo 1.0.0."));
+    }
+    let [major, minor, patch] = [parts[0], parts[1], parts[2]];
+    let (title, company, description, version) = (
+        rc_escape(options.title.trim()),
+        rc_escape(options.company.trim()),
+        rc_escape(options.description.trim()),
+        rc_escape(&options.version),
+    );
+    let icon = if has_icon { "1 ICON \"icon.ico\"\n" } else { "" };
+    Ok(format!(r#"#pragma code_page(65001)
+{icon}1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "{company}\0"
+      VALUE "FileDescription", "{description}\0"
+      VALUE "FileVersion", "{version}\0"
+      VALUE "InternalName", "project\0"
+      VALUE "LegalCopyright", "Copyright (c) {company}\0"
+      VALUE "LegalTrademarks", "{company}\0"
+      VALUE "OriginalFilename", "project.exe\0"
+      VALUE "ProductName", "{title}\0"
+      VALUE "ProductVersion", "{version}\0"
+      VALUE "Debugger", "0\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#))
+}
+
+fn png_icon_resource(data: &[u8]) -> Vec<u8> {
+    let width = u32::from_be_bytes(data[16..20].try_into().unwrap()) as u8;
+    let height = u32::from_be_bytes(data[20..24].try_into().unwrap()) as u8;
+    let mut icon = vec![0, 0, 1, 0, 1, 0, if width == 0 { 0 } else { width }, if height == 0 { 0 } else { height }, 0, 0, 1, 0, 32, 0];
+    icon.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    icon.extend_from_slice(&22u32.to_le_bytes());
+    icon.extend_from_slice(data);
+    icon
+}
+
 /// Retorna avisos para mostrar ao usuário.
-pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<Vec<String>> {
+pub fn export(input: &Path, info: &Info, options: &Options, icon: Option<&Path>, cursor: Option<&Path>, out: &Path) -> io::Result<Vec<String>> {
+    let (title, width, height) = (options.title.trim(), options.width, options.height);
+    if title.is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Informe o nome do programa.")); }
+    if !(320..=7680).contains(&width) || !(240..=4320).contains(&height) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "A resolução deve ficar entre 320×240 e 7680×4320."));
+    }
+    let icon_bytes = icon.map(|path| validate_png(path, 256)).transpose()?;
+    let cursor_bytes = cursor.map(|path| validate_png(path, 512)).transpose()?;
+    let resource = version_resource(options, icon.is_some())?;
     // Re-exporting from an export's own project.sb would truncate it to 0 bytes:
     // fs::copy opens the destination (the same file) before reading the source.
-    if let (Ok(src), Ok(dst)) = (input.canonicalize(), out.join("project.sb").canonicalize()) {
-        if src == dst { return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "A entrada é o project.sb da própria pasta de saída; escolha outra pasta.")); }
+    if let Ok(src) = input.canonicalize() {
+        let source_copy = input.file_name().map(|n| out.join("projects").join(n));
+        if out.join("project.sb").canonicalize().is_ok_and(|dst| src == dst)
+            || source_copy.and_then(|p| p.canonicalize().ok()).is_some_and(|dst| src == dst) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                "A entrada já está dentro da pasta de saída; escolha outra pasta."));
+        }
     }
     // Refuse to overwrite a folder that is not a previous export: export writes
     // Cargo.toml, build.rs, src/*.rs and deletes files under fonts/ext/music.
@@ -115,7 +267,7 @@ pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<
             "A pasta de saída já existe e não parece uma exportação anterior; escolha outra pasta."));
     }
     let mut notes = vec![];
-    for dir in ["src", "fonts", "ext", "music", ".github/workflows"] { fs::create_dir_all(out.join(dir))?; }
+    for dir in ["src", "fonts", "ext", "music", "projects", ".github/workflows"] { fs::create_dir_all(out.join(dir))?; }
     // limpa sobras de uma exportação anterior
     for dir in ["fonts", "ext", "music"] { for f in fs::read_dir(out.join(dir))?.flatten() { if f.path().is_file() { fs::remove_file(f.path())?; } } }
     let mut extensions = 0;
@@ -135,6 +287,21 @@ pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<
     }
     for (name, text) in RUNTIME {
         let mut text = text.to_string();
+        if *name == "Cargo.toml" {
+            text = text.replace("version = \"1.0.0\"", &format!("version = {}", toml_string(&options.version)?));
+            text = text.replace("description = \"Scratch project\"", &format!("description = {}", toml_string(&options.description)?));
+            if !options.company.trim().is_empty() {
+                text = text.replace("authors = []", &format!("authors = [{}]", toml_string(&options.company.trim())?));
+            }
+        }
+        if *name == "Cargo.lock" {
+            let version = toml_string(&options.version)?;
+            for newline in ["\r\n", "\n"] {
+                let old = format!("name = \"project\"{newline}version = \"1.0.0\"");
+                let new = format!("name = \"project\"{newline}version = {version}");
+                text = text.replace(&old, &new);
+            }
+        }
         if *name == "Cargo.toml" && extensions > 0 {
             // The template is embedded with include_str!, so a Windows checkout
             // with CRLF line endings contains "[features]\r\n" instead.
@@ -156,8 +323,26 @@ pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<
     }
     fs::write(out.join("ext/.gitkeep"), "")?;
     fs::write(out.join("title.txt"), title)?;
+    fs::write(out.join("options.json"), json_options(options)?)?;
+    fs::write(out.join("version.rc"), resource)?;
     fs::write(out.join(".github/workflows/build.yml"), GAME_WORKFLOW)?;
     fs::copy(input, out.join("project.sb"))?;
+    let source_name = input.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "O arquivo de origem não tem nome."))?;
+    fs::copy(input, out.join("projects").join(source_name))?;
+    for (source, data, name) in [(icon, icon_bytes.as_deref(), "icon.png"), (cursor, cursor_bytes.as_deref(), "cursor.png")] {
+        let dest = out.join(name);
+        if let (Some(source), Some(data)) = (source, data) {
+            if source.canonicalize().ok() != dest.canonicalize().ok() { fs::write(&dest, data)?; }
+        } else if dest.exists() {
+            fs::remove_file(dest)?;
+        }
+    }
+    let ico = out.join("icon.ico");
+    if let Some(data) = icon_bytes.as_deref() {
+        fs::write(ico, png_icon_resource(data))?;
+    } else if ico.exists() {
+        fs::remove_file(ico)?;
+    }
     Ok(notes)
 }
 
@@ -177,16 +362,70 @@ mod tests {
         fs::write(out.join("Cargo.toml"), "sentinel").unwrap();
         let input = out.join("game.sb3");
         fs::write(&input, "zip").unwrap();
-        assert!(export(&input, &info(), "t", &out).is_err());
+        assert!(export(&input, &info(), &Options::default(), None, None, &out).is_err());
         assert_eq!(fs::read_to_string(out.join("Cargo.toml")).unwrap(), "sentinel");
         let _ = fs::remove_dir_all(&out);
+    }
+    #[test]
+    fn exports_original_project_and_options() {
+        let out = temp("source-copy");
+        let input = out.join("my-project.sb3");
+        fs::write(&input, b"original source bytes").unwrap();
+        let destination = out.join("generated");
+        let options = Options {
+            title: "My Project".into(),
+            version: "2.3.4".into(),
+            company: "Scratch Studio".into(),
+            description: "Example player".into(),
+            ..Options::default()
+        };
+        export(&input, &info(), &options, None, None, &destination).unwrap();
+        assert_eq!(fs::read(destination.join("projects/my-project.sb3")).unwrap(), b"original source bytes");
+        assert_eq!(fs::read(destination.join("project.sb")).unwrap(), b"original source bytes");
+        let options: J = serde_json::from_slice(&fs::read(destination.join("options.json")).unwrap()).unwrap();
+        assert_eq!(options["width"], 960);
+        assert_eq!(options["auto_start"], true);
+        let manifest = fs::read_to_string(destination.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("name = \"project\""));
+        assert!(manifest.contains("version = \"2.3.4\""));
+        assert!(manifest.contains("authors = [\"Scratch Studio\"]"));
+        let lock = fs::read_to_string(destination.join("Cargo.lock")).unwrap();
+        assert!(lock.contains("name = \"project\"\nversion = \"2.3.4\""));
+        let resource = fs::read_to_string(destination.join("version.rc")).unwrap();
+        assert!(resource.contains("CompanyName\", \"Scratch Studio"));
+        assert!(resource.contains("ProductName\", \"My Project"));
+        assert!(resource.contains("OriginalFilename\", \"project.exe"));
+        let _ = fs::remove_dir_all(&out);
+    }
+    #[test]
+    fn rejects_versions_that_cargo_cannot_build() {
+        let out = temp("invalid-version");
+        let input = out.join("game.sb3");
+        fs::write(&input, b"project").unwrap();
+        let mut options = Options::default();
+        options.version = "01.2.3".into();
+        assert!(export(&input, &info(), &options, None, None, &out.join("generated")).is_err());
+        assert!(!out.join("generated").exists());
+        let _ = fs::remove_dir_all(&out);
+    }
+    #[test]
+    fn wraps_png_bytes_in_a_windows_icon_resource() {
+        let mut png = vec![0; 24];
+        png[16..20].copy_from_slice(&256u32.to_be_bytes());
+        png[20..24].copy_from_slice(&128u32.to_be_bytes());
+        let ico = png_icon_resource(&png);
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 1, 0]);
+        assert_eq!(&ico[6..8], &[0, 128]);
+        assert_eq!(u32::from_le_bytes(ico[14..18].try_into().unwrap()), 24);
+        assert_eq!(u32::from_le_bytes(ico[18..22].try_into().unwrap()), 22);
+        assert_eq!(&ico[22..], png.as_slice());
     }
     #[test]
     fn refuses_to_reexport_from_its_own_project_sb() {
         let out = temp("same-file");
         fs::write(out.join("project.sb"), "original-bytes").unwrap();
         fs::write(out.join("title.txt"), "t").unwrap();
-        assert!(export(&out.join("project.sb"), &info(), "t", &out).is_err());
+        assert!(export(&out.join("project.sb"), &info(), &Options::default(), None, None, &out).is_err());
         assert_eq!(fs::read_to_string(out.join("project.sb")).unwrap(), "original-bytes");
         let _ = fs::remove_dir_all(&out);
     }

@@ -1,0 +1,13 @@
+{
+  "title": "Project",
+  "version": "1.0.0",
+  "company": "",
+  "description": "",
+  "width": 960,
+  "height": 752,
+  "auto_start": true,
+  "fullscreen": false,
+  "show_controls": true,
+  "pause_button": true,
+  "hide_cursor": false
+}

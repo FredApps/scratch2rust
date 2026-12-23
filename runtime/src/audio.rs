@@ -93,6 +93,13 @@ impl Audio {
     /// Stop one playing sound by the id play()/play_note() returned.
     pub fn stop(&mut self, id: u64) { self.active.retain(|a| a.0 != id) }
     pub fn stop_all(&mut self) { self.active.clear() }
+    pub fn set_paused(&self, paused: bool) {
+        for (_, _, _, sink) in &self.active {
+            if let Some(sink) = sink {
+                if paused { sink.pause() } else { sink.play() }
+            }
+        }
+    }
     pub fn stop_owner(&mut self, owner: usize) { self.active.retain(|a| a.1 != owner) }
 }
 

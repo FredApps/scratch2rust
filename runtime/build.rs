@@ -1,5 +1,5 @@
 // Embute no executável apenas os arquivos presentes em fonts/ e ext/.
-use std::{env, fs, path::Path};
+use std::{env, fs, path::Path, process::Command};
 fn main() {
     let root = env::var("CARGO_MANIFEST_DIR").unwrap();
     let mut out = String::new();
@@ -13,5 +13,34 @@ fn main() {
         }
         out += "];\n";
     }
+    for name in ["ICON", "CURSOR"] {
+        let file = format!("{}.png", name.to_ascii_lowercase());
+        let path = Path::new(&root).join(&file);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if path.is_file() {
+            out += &format!("pub static {name}: Option<&[u8]> = Some(include_bytes!({:?}));\n", path);
+        } else {
+            out += &format!("pub static {name}: Option<&[u8]> = None;\n");
+        }
+    }
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("embed.rs"), out).unwrap();
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let resource = Path::new(&root).join("version.rc");
+        println!("cargo:rerun-if-changed={}", Path::new(&root).join("icon.ico").display());
+        println!("cargo:rerun-if-changed={}", resource.display());
+        if resource.is_file() {
+            let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+            let output = Path::new(&env::var("OUT_DIR").unwrap()).join(if target_env == "msvc" { "app-info.res" } else { "app-info.o" });
+            let (tool, args): (&str, Vec<String>) = if target_env == "msvc" {
+                ("rc", vec!["/nologo".into(), format!("/fo{}", output.display()), resource.display().to_string()])
+            } else {
+                ("windres", vec!["-i".into(), resource.display().to_string(), "-o".into(), output.display().to_string()])
+            };
+            let status = Command::new(tool).current_dir(&root).args(&args).status()
+                .unwrap_or_else(|e| panic!("Não foi possível executar {tool} para compilar os metadados do executável: {e}"));
+            if !status.success() { panic!("{tool} falhou ao compilar version.rc"); }
+            println!("cargo:rustc-link-arg={}", output.display());
+        }
+    }
 }
