@@ -51,7 +51,7 @@ impl Audio {
     pub fn new(clips: Vec<Clip>) -> Audio { Audio { out: OutputStream::try_default().ok(), clips, active: vec![], next: 0 } }
     pub fn play(&mut self, clip: usize, owner: usize, volume: f64, pitch: f64, pan: f64) -> u64 {
         // o Scratch reinicia o mesmo som do mesmo ator
-        self.active.retain(|a| !a.3.empty() && !(a.1 == owner && a.2 == clip));
+        self.active.retain(|a| !(a.3.empty() || a.1 == owner && a.2 == clip));
         let data = self.clips[clip].clone();
         self.start(data, owner, clip, volume, pitch, pan)
     }

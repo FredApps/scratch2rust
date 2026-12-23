@@ -39,7 +39,6 @@ impl Val {
                 }
                 // Rust Display prints the shortest round-trip digits without
                 // exponent notation, matching JavaScript below 1e21.
-                else if n.fract() == 0. { n.to_string().into() }
                 else { n.to_string().into() }
             }
         }

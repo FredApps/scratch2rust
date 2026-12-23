@@ -360,7 +360,7 @@ impl World {
             "changeTempoBy:" => self.tempo = (self.tempo + n!(0)).clamp(20., 500.),
             "rest:elapsed:from:" => { t.wait = Wait::Until(self.now + n!(0) * 60. / self.tempo); return Some(true) }
             // eventos e controle
-            "broadcast:" => { let m = s!(0); if self.start("whenIReceive", Some(&m), None, true).len() > 0 && self.restarted(t) { return Some(false) } }
+            "broadcast:" => { let m = s!(0); if !self.start("whenIReceive", Some(&m), None, true).is_empty() && self.restarted(t) { return Some(false) } }
             "doBroadcastAndWait" => { let m = s!(0); let ids = self.start("whenIReceive", Some(&m), None, true); if self.restarted(t) { return Some(false) } t.wait = Wait::Threads(ids); return Some(true) }
             "wait:elapsed:from:" => { let d = n!(0); t.wait = Wait::Until(self.now + d.max(0.)); self.redraw = true; return Some(true) }
             "stopScripts" => match &*s!(0) {

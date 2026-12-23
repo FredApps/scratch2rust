@@ -124,7 +124,7 @@ async fn main() {
     }
     let loaded = match job.join() {
         Ok(Ok(l)) => l,
-        e => { let msg = match e { Ok(Err(m)) => m, _ => "falha interna".into() }; loop { clear_background(BLACK); draw_text(&format!("Erro: {msg}"), 20., 40., 24., RED); next_frame().await } }
+        e => { let msg = match e { Ok(Err(m)) => m, _ => "falha interna".into() }; loop { clear_background(BLACK); draw_text(format!("Erro: {msg}"), 20., 40., 24., RED); next_frame().await } }
     };
     println!("assets carregados em {:.1} s", get_time());
     let mut world = build(loaded);
