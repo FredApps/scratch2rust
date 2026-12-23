@@ -7,14 +7,16 @@ Converts Scratch 2 (`.sb2`), Scratch 3 / TurboWarp (`.sb3`) and PenguinMod (`.pm
     cargo run --release                                   # GUI
     cargo run --release -- project.sb2 output-folder      # command line
 
-Then, inside the generated folder: `cargo run --release`. F11 toggles fullscreen.
+Then, inside the generated folder: `cargo run --release`. F5 starts, F6 pauses (when enabled), Escape stops, and F11 toggles fullscreen. The executable is named `project` (`project.exe` on Windows), and the original source file is preserved in `projects/`.
+
+The GUI can set the app name, version, company, description, startup resolution, auto-start, initial fullscreen, runtime controls, pause button, cursor visibility, PNG app icon, and a custom PNG cursor. Resolution changes only the player window and do not modify the Scratch project.
 
 `runtime/` is the template copied on export; it does not build on its own (it needs `project.sb`).
 
 ## Requirements
 
 - Rust (https://rustup.rs).
-- Linux: `libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev` (for the exported game; the converter itself needs none of these).
+- Linux: `libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev libxkbcommon-dev pkg-config` (for the exported player; the converter itself needs none of these).
 - Projects with custom extensions need a C compiler (QuickJS engine).
 - Prebuilt releases include a Windows x64 executable, a macOS archive, and Linux x86_64 tarball, DEB and AppImage packages.
 
@@ -27,7 +29,7 @@ Then, inside the generated folder: `cargo run --release`. F11 toggles fullscreen
 
 ## Known limitations
 
-- No import of TurboWarp Packager HTML, no Android target, no per-project icon/company settings.
+- No import of TurboWarp Packager HTML or Android target.
 - No video, microphone, text to speech, translate or cloud variables.
 - Extensions that need the DOM, network, Promises or the Scratch VM do not work. Most PenguinMod-only blocks are missing.
 - Collision ignores distorting effects (fisheye, whirl, etc.).

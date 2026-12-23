@@ -84,13 +84,13 @@ jobs:
             libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev libxkbcommon-dev pkg-config
       - name: Assemble a minimal exported project
         run: |
-          cp -r runtime "$RUNNER_TEMP/jogo"
-          cd "$RUNNER_TEMP/jogo"
+          cp -r runtime "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
           mkdir -p fonts ext music
           printf 'CI fixture' > title.txt
           python3 -c "import zipfile; z=zipfile.ZipFile('project.sb','w'); z.writestr('project.json','{\"targets\":[]}'); z.close()"
       - name: Test and build the runtime template
-        working-directory: ${{ runner.temp }}/jogo
+        working-directory: ${{ runner.temp }}/project
         run: |
           cargo test --locked
           cargo build --release --locked

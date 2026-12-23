@@ -1,7 +1,9 @@
 [package]
-name = "jogo"
+name = "project"
 version = "1.0.0"
 edition = "2021"
+description = "Scratch project"
+authors = []
 
 [dependencies]
 macroquad = "0.4"
