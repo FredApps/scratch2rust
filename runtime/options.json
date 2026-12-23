@@ -9,5 +9,6 @@
   "fullscreen": false,
   "show_controls": true,
   "pause_button": true,
-  "hide_cursor": false
+  "hide_cursor": false,
+  "hide_console": true
 }

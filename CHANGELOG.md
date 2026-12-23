@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Option to hide the console window of exported games on Windows (on by default).
+
+### Fixed
+- SB2 text is now placed like the Scratch 2 Flash player: `x`/`y` are ignored when the element has a `transform`, with per-font line metrics, multiple lines, no kerning, and Helvetica 18 as the default.
+- SB3 text converted from Scratch 2 is no longer shifted down by `alignment-baseline`.
+
 ## 1.1.0 (2026-12-23)
 ### Fixed
 - Fixed exported game builds and release artifacts across platforms, including Windows SDK lookup, artifact paths, and Cargo.lock version updates.

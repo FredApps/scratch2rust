@@ -15,7 +15,59 @@ fn with(tag: &str, extra: &str) -> String {
     format!("{}{extra}{}", &tag[..cut], &tag[cut..])
 }
 
+/// (nome, ascendente, descendente) das fontes embutidas no Flash do Scratch 2.
+const FONT_METRICS: [(&str, f64, f64); 6] = [("Donegal", 0.977, 0.263), ("Gloria", 1.405, 0.577), ("Helvetica", 0.914, 0.218),
+    ("Marker", 1.109, 0.317), ("Mystery", 0.992, 0.399), ("Scratch", 0.690, 0.197)];
+
+/// Posiciona o texto como o TextField do Flash (SVGElement.renderTextOn). Quando há
+/// `transform`, a matriz substitui x/y: o texto começa no topo, com margem de 2 px.
+fn text_layout(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let parts = rest.find('>').and_then(|open| rest.find("</text>").map(|end| (open, end)));
+        // <textPath>, <text/> e texto já dividido em <tspan> ficam como estão
+        let Some((open, end)) = parts.filter(|&(open, end)| open < end && rest[5..].starts_with(char::is_whitespace) && !rest[open + 1..end].contains('<')) else {
+            out.push_str("<text");
+            rest = &rest[5..];
+            continue;
+        };
+        let mut tag = rest[..open + 1].to_string();
+        let content = rest[open + 1..end].replace("\r\n", "\n").replace("&#xD;", "").replace("&#13;", "").replace("&#xA;", "\n").replace("&#10;", "\n").replace('\r', "\n");
+        rest = &rest[end + 7..];
+
+        let family = attr(&tag, "font-family").map(|f| f.trim_matches('\'').to_string()).unwrap_or_default();
+        let known = FONT_METRICS.iter().find(|m| family.contains(m.0));
+        let &(name, ascent, descent) = known.unwrap_or(&FONT_METRICS[2]);
+        let size = attr(&tag, "font-size").and_then(|v| v.trim_end_matches("px").parse::<f64>().ok()).unwrap_or(18.);
+        for a in ["font-family", "font-size", "font-kerning", "xml:space"] { tag = without(&tag, a); }
+        // o TextField não aplica kerning por padrão
+        tag = with(&tag, &format!(" font-family=\"{name}\" font-size=\"{size}\" font-kerning=\"none\" xml:space=\"preserve\""));
+        let (x, y) = if attr(&tag, "transform").is_some() {
+            for a in ["x", "y", "dx", "dy", "text-anchor"] { tag = without(&tag, a); }
+            (2., 2. + ascent * size)
+        } else {
+            let num = |n: &str| attr(&tag, n).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+            let at = (num("x") + num("dx"), num("y") + num("dy"));
+            for a in ["x", "y", "dx", "dy"] { tag = without(&tag, a); }
+            at
+        };
+        out.push_str(&tag);
+        for (n, line) in content.split('\n').enumerate() {
+            if line.is_empty() { continue; }
+            let line_y = y + n as f64 * (ascent + descent) * size;
+            out.push_str(&format!("<tspan x=\"{x}\" y=\"{line_y:.3}\">{line}</tspan>"));
+        }
+        out.push_str("</text>");
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn fix(svg: &str) -> String {
+    let svg: &str = &text_layout(svg);
     let mut out = String::with_capacity(svg.len() + 256);
     let mut rest = svg;
     // cores das paradas do gradiente atual, para o caso "uma cor + transparente"
@@ -65,6 +117,18 @@ pub fn fix(svg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::fix;
+    #[test]
+    fn text_with_transform_ignores_x_y_like_flash() {
+        let out = fix(r#"<svg><text x="65" y="99" font-family="Donegal" font-size="22" transform="matrix(1,0,0,1,0,0)">A&#xA;B</text></svg>"#);
+        assert!(!out.contains(r#"x="65""#));
+        assert!(out.contains(r#"<tspan x="2" y="23.494">A</tspan><tspan x="2" y="50.774">B</tspan>"#));
+    }
+    #[test]
+    fn text_without_transform_keeps_the_baseline() {
+        let out = fix(r#"<svg><text x="5" y="40">Oi</text></svg>"#);
+        assert!(out.contains(r#"<tspan x="5" y="40.000">Oi</tspan>"#));
+        assert!(out.contains(r#"font-family="Helvetica" font-size="18""#));
+    }
     #[test]
     fn gradients_and_outlines() {
         let out = fix(r##"<svg viewBox="-1 -1 2 2"><linearGradient id="g" y2="1"><stop stop-color="#000" stop-opacity="0"/><stop stop-color="#F00"/></linearGradient><path stroke="url(#g)" stroke-linecap="butt"/><path stroke="#000"/></svg>"##);

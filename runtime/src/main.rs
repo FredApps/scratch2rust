@@ -1,3 +1,5 @@
+// sem janela de console no Windows quando a opção está ativa (ver build.rs)
+#![cfg_attr(all(windows, hide_console), windows_subsystem = "windows")]
 mod audio; mod compile; mod ext; mod flash; mod music; mod music_tables; mod load; mod sb2; mod sb3; mod stage; mod ui; mod value; mod vm;
 use macroquad::prelude::*;
 use serde_json::Value as J;

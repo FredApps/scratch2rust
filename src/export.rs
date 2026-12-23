@@ -132,6 +132,7 @@ pub struct Options {
     pub show_controls: bool,
     pub pause_button: bool,
     pub hide_cursor: bool,
+    pub hide_console: bool,
 }
 
 impl Default for Options {
@@ -148,6 +149,7 @@ impl Default for Options {
             show_controls: true,
             pause_button: true,
             hide_cursor: false,
+            hide_console: true,
         }
     }
 }
@@ -282,6 +284,7 @@ fn json_options(options: &Options) -> io::Result<String> {
         "show_controls": options.show_controls,
         "pause_button": options.pause_button,
         "hide_cursor": options.hide_cursor,
+        "hide_console": options.hide_console,
     });
     serde_json::to_string_pretty(&value).map_err(io::Error::other)
 }

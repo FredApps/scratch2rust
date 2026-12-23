@@ -30,6 +30,11 @@ fn windows_sdk_rc() -> Option<PathBuf> {
 
 fn main() {
     let root = env::var("CARGO_MANIFEST_DIR").unwrap();
+    println!("cargo:rustc-check-cfg=cfg(hide_console)");
+    println!("cargo:rerun-if-changed=options.json");
+    let options = fs::read_to_string(Path::new(&root).join("options.json")).unwrap_or_default();
+    let options: String = options.chars().filter(|c| !c.is_whitespace()).collect();
+    if !options.contains("\"hide_console\":false") { println!("cargo:rustc-cfg=hide_console"); }
     let mut out = String::new();
     for (name, dir) in [("FONTS", "fonts"), ("EXTS", "ext"), ("MUSIC", "music")] {
         println!("cargo:rerun-if-changed={dir}");

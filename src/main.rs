@@ -107,6 +107,7 @@ impl eframe::App for App {
                         ui.checkbox(&mut self.options.pause_button, "Adicionar botão de pausa entre iniciar e parar");
                     });
                     ui.checkbox(&mut self.options.hide_cursor, "Esconder o cursor do sistema");
+                    ui.checkbox(&mut self.options.hide_console, "Ocultar o console do jogo (Windows)");
                     ui.horizontal(|ui| {
                         if ui.button("Cursor personalizado PNG…").clicked() {
                             self.cursor = rfd::FileDialog::new().add_filter("PNG", &["png"]).pick_file();

@@ -43,6 +43,8 @@ fn svg(data: &[u8], cx: f64, cy: f64, opt: &usvg::Options, alias: &[(String, Str
         }
     }
     if !sb3 { text = crate::flash::fix(&text); }
+    // navegadores (e o Scratch 3) ignoram este atributo em <text>; o resvg o aplicaria
+    else { text = text.replace(" alignment-baseline=\"text-before-edge\"", ""); }
     let tree = usvg::Tree::from_str(&text, opt).ok()?;
     // inclui desenhos que passam da área declarada (comum em SVG do Scratch 2)
     let (size, b) = (tree.size(), tree.root().abs_stroke_bounding_box());
@@ -137,7 +139,10 @@ pub fn load(data: &[u8], done: &AtomicUsize, total: &AtomicUsize) -> Result<Load
     let wide = files.iter().any(|(n, d)| n.ends_with(".svg") && String::from_utf8_lossy(d).split("<text").skip(1).any(|t| t.split("</text>").next().unwrap_or("").chars().any(|c| c >= '\u{2E80}')));
     let (db, alias) = fonts(wide);
     let mut opt = usvg::Options { fontdb: db, ..Default::default() };
-    if let Some(a) = alias.first() { opt.font_family = a.1.clone(); }
+    // fonte e tamanho padrão do editor de origem
+    let fallback = if sb3 { "Noto Sans" } else { "Helvetica" };
+    if let Some(a) = alias.iter().find(|a| a.1.contains(fallback)).or(alias.first()) { opt.font_family = a.1.clone(); }
+    if !sb3 { opt.font_size = 18.; }
     let unique_costumes: Vec<(usize, &J)> = costume_unique.iter().map(|&i| costumes[i]).collect();
     let decoded_unique = parallel(&unique_costumes, done, |(_, c)| {
         let data = get(sb2::asset_names(c, "baseLayerMD5", "baseLayerID"));
