@@ -54,7 +54,8 @@ const INK: Color = rgb(0x575E75);
 
 /// Retorna a trilha do controle deslizante (x, y, largura), se houver.
 fn variable(p: &Pen, w: &World, m: &Monitor) -> Option<(f32, f32, f32)> {
-    let value = format(&w.insts[m.inst].vars[m.idx].1);
+    let raw = &w.insts.get(m.inst)?.vars.get(m.idx)?.1;
+    let value = format(raw);
     let orange = rgb(if p.sb3 { 0xFF8C1A } else { 0xEE7D16 });
     let (x, y) = (m.x, m.y);
     if m.mode == 2 {
@@ -83,14 +84,14 @@ fn variable(p: &Pen, w: &World, m: &Monitor) -> Option<(f32, f32, f32)> {
     p.text(&value, vx + (vw - p.width(&value, value_size)) / 2., y + if p.sb3 { 16.5 } else { 14. }, value_size, WHITE, true);
     if !slider { return None; }
     let (tx, ty, tw) = (x + 6., y + base_h + 1., bw - 12.);
-    let k = ((w.insts[m.inst].vars[m.idx].1.num() - m.min) / (m.max - m.min).max(1e-9)).clamp(0., 1.) as f32;
+    let k = ((raw.num() - m.min) / (m.max - m.min).max(1e-9)).clamp(0., 1.) as f32;
     p.fill(tx, ty + 1., tw, 5., 2.5, rgb(if p.sb3 { 0xC3CCD9 } else { 0x808080 }));
     p.fill(tx + k * (tw - 10.), ty - 2., 10., 10., 5., if p.sb3 { rgb(0x855CD6) } else { WHITE });
     Some((tx, ty, tw))
 }
 
 fn list(p: &Pen, w: &World, m: &Monitor) {
-    let items = &w.insts[m.inst].lists[m.idx].1;
+    let Some(items) = w.insts.get(m.inst).and_then(|s| s.lists.get(m.idx)).map(|l| &l.1) else { return };
     let (bw, bh) = (if m.w > 0. { m.w } else { 102. }, if m.h > 0. { m.h } else { 202. });
     let (x, y) = (m.x, m.y);
     let orange = rgb(if p.sb3 { 0xFF661A } else { 0xCC5B22 });
@@ -132,7 +133,7 @@ pub fn sliders(w: &mut World, o: Vec2, z: f32) {
         let mut v = m.min + t * (m.max - m.min);
         if m.min.fract() == 0. && m.max.fract() == 0. { v = v.round() }
         let (inst, idx) = (m.inst, m.idx);
-        w.insts[inst].vars[idx].1 = Val::N(v);
+        if let Some(slot) = w.insts.get_mut(inst).and_then(|s| s.vars.get_mut(idx)) { slot.1 = Val::N(v); }
     }
 }
 
