@@ -2,11 +2,11 @@
 use crate::{value::Val, vm::World};
 use macroquad::prelude::*;
 use resvg::{tiny_skia, usvg};
-use std::cell::OnceCell;
+use std::{cell::OnceCell, sync::Arc};
 
-pub struct Costume { pub name: String, pub rgba: Vec<u8>, pub w: usize, pub h: usize, pub cx: f64, pub cy: f64, pub res: f64, pub smooth: bool, pub opaque: [usize; 4], vector: Option<(usvg::Tree, f32, f32)>, tex: OnceCell<Texture2D> }
+pub struct Costume { pub name: String, pub rgba: Arc<[u8]>, pub w: usize, pub h: usize, pub cx: f64, pub cy: f64, pub res: f64, pub smooth: bool, pub opaque: [usize; 4], vector: Option<Arc<(usvg::Tree, f32, f32)>>, tex: OnceCell<Texture2D> }
 impl Costume {
-    pub fn new(name: String, rgba: Vec<u8>, w: usize, h: usize, cx: f64, cy: f64, res: f64, smooth: bool, vector: Option<(usvg::Tree, f32, f32)>) -> Self {
+    pub fn new(name: String, rgba: Arc<[u8]>, w: usize, h: usize, cx: f64, cy: f64, res: f64, smooth: bool, vector: Option<Arc<(usvg::Tree, f32, f32)>>) -> Self {
         let mut o = [w, h, 0, 0];
         for (i, p) in rgba.chunks_exact(4).enumerate() {
             if p[3] > 0 { let (x, y) = (i % w, i / w); o = [o[0].min(x), o[1].min(y), o[2].max(x + 1), o[3].max(y + 1)]; }
@@ -23,11 +23,11 @@ impl Costume {
     }
     /// SVG em até 3x (nítido em tela cheia), limitado a 2048 px.
     fn sharp(&self) -> Option<Texture2D> {
-        let (tree, x0, y0) = self.vector.as_ref()?;
+        let (tree, x0, y0) = &**self.vector.as_ref()?;
         let up = 3f32.min(2048. / self.w.max(self.h) as f32).max(1.);
         let mut map = tiny_skia::Pixmap::new((self.w as f32 * up) as u32, (self.h as f32 * up) as u32)?;
         let k = self.res as f32 * up;
-        resvg::render(tree, tiny_skia::Transform::from_translate(-x0, -y0).post_scale(k, k), &mut map.as_mut());
+        resvg::render(tree, tiny_skia::Transform::from_translate(-*x0, -*y0).post_scale(k, k), &mut map.as_mut());
         let px: Vec<u8> = map.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect();
         Some(Texture2D::from_rgba8(map.width() as u16, map.height() as u16, &px))
     }
