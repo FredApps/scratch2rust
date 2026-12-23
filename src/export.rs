@@ -452,6 +452,10 @@ mod tests {
         assert!(manifest.contains("authors = [\"Scratch Studio\"]"));
         let lock = fs::read_to_string(destination.join("Cargo.lock")).unwrap();
         assert!(lock.contains("name = \"project\"\nversion = \"2.3.4\""));
+        let workflow = fs::read_to_string(destination.join(".github/workflows/build.yml")).unwrap();
+        assert!(workflow.contains("target/release/project*"));
+        assert!(workflow.contains("projects/"));
+        assert!(workflow.contains("if-no-files-found: error"));
         let resource = fs::read_to_string(destination.join("version.rc")).unwrap();
         assert!(resource.contains("CompanyName\", \"Scratch Studio"));
         assert!(resource.contains("ProductName\", \"My Project"));
