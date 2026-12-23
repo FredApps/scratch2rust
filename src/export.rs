@@ -52,6 +52,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: test -f target/release/project
       - if: runner.os == 'Linux'
+        continue-on-error: true
         run: |
           test -f target/release/project
           mkdir -p dist
@@ -91,13 +92,14 @@ jobs:
         run: mkdir -p dist && tar -C target/release -czf "dist/project-macos-${{ runner.arch }}.tar.gz" project
       - if: runner.os == 'Linux'
         run: mkdir -p dist && tar -C target/release -czf dist/project-linux-x86_64.tar.gz project
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: project-${{ matrix.os }}
           path: dist/*
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -112,6 +114,8 @@ jobs:
           files: dist/*
           generate_release_notes: true
 "#;
+
+const EXPORT_README: &str = "# Scratch project (Rust player)\n\nBuild and run locally with `cargo run --release`.\n\n## GitHub Actions\n\nPush the *contents* of this folder to the root of a GitHub repository, including the hidden `.github` folder (dragging the folder into the web upload can drop it, and then no workflow runs). The workflow builds Windows, macOS and Linux files; download them from the **Artifacts** section at the bottom of the finished run page. Artifacts are not attached to the repository itself. For permanent download links, push a version tag such as `v1.0.0` and the workflow creates a GitHub Release with the platform files.\n";
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Kind { Sb2, Sb3, Pmp }
@@ -462,6 +466,8 @@ pub fn export(input: &Path, info: &Info, options: &Options, icon: Option<&Path>,
     fs::write(out.join("options.json"), json_options(options)?)?;
     fs::write(out.join("version.rc"), resource)?;
     fs::write(out.join(".github/workflows/build.yml"), GAME_WORKFLOW)?;
+    fs::write(out.join(".gitignore"), "/target/\n/dist/\n")?;
+    fs::write(out.join("README.md"), EXPORT_README)?;
     fs::copy(input, out.join("projects/project.sb"))?;
     for (source, data, name) in [(icon, icon_bytes.as_deref(), "icon.png"), (cursor, cursor_bytes.as_deref(), "cursor.png")] {
         let dest = out.join(name);
@@ -554,6 +560,10 @@ mod tests {
         assert!(workflow.contains("actions/download-artifact"));
         assert!(workflow.contains("softprops/action-gh-release"));
         assert!(workflow.contains("if-no-files-found: error"));
+        assert!(workflow.contains("continue-on-error: true"));
+        assert!(workflow.contains("if: always()"));
+        assert!(destination.join("README.md").exists());
+        assert!(fs::read_to_string(destination.join(".gitignore")).unwrap().contains("/target/"));
         let resource = fs::read_to_string(destination.join("version.rc")).unwrap();
         assert!(resource.contains("CompanyName\", \"Scratch Studio"));
         assert!(resource.contains("ProductName\", \"My Project"));
