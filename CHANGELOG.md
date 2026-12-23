@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 (2026-12-23)
 
 ### Added
 - Option to hide the console window of exported games on Windows (on by default).
