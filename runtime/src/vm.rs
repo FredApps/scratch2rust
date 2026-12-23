@@ -207,7 +207,13 @@ impl World {
             v => { let s = v.str(); by_name(&s).unwrap_or_else(|| match &*s {
                 "next costume" | "next backdrop" => cur + 1,
                 "previous costume" | "previous backdrop" => cur - 1,
-                "random backdrop" => (self.seed % n as u64) as i64,
+                "random backdrop" => {
+                    // Advance the RNG (reading the seed directly picked the
+                    // same backdrop forever) and never pick the current one,
+                    // matching Scratch.
+                    if n > 1 { let k = (self.rand() * (n - 1) as f64) as i64; if k >= cur { k + 1 } else { k } }
+                    else { cur }
+                }
                 _ => s.trim().parse::<f64>().map(|x| x.round() as i64 - 1).unwrap_or(cur) }) }
         };
         self.insts[i].costume = idx.rem_euclid(n) as usize;
@@ -468,14 +474,14 @@ impl World {
                 Val::N(if a.str().contains('.') || b.str().contains('.') { lo + r * (hi - lo) } else { (lo + (r * (hi - lo + 1.)).floor()).min(hi) })
             }
             "concatenate:with:" => Val::s(format!("{}{}", s!(0), s!(1))),
-            "letter:of:" => { let k = n!(0) as usize; Val::s(k.checked_sub(1).and_then(|k| s!(1).chars().nth(k)).map(String::from).unwrap_or_default()) }
-            "stringLength:" => Val::N(s!(0).chars().count() as f64),
+            "letter:of:" => Val::s(letter_of(&s!(1), n!(0))),
+            "stringLength:" => Val::N(s!(0).encode_utf16().count() as f64),
             "contains:" => Val::B(s!(0).to_lowercase().contains(&s!(1).to_lowercase())),
             "rounded" => Val::N((n!(0) + 0.5).floor()),
             "computeFunction:of:" => { let f = s!(0); let x = n!(1); Val::N(match &*f {
                 "abs" => x.abs(), "floor" => x.floor(), "ceiling" => x.ceil(), "sqrt" => x.sqrt(),
                 "sin" => (x.to_radians().sin() * 1e10).round() / 1e10, "cos" => (x.to_radians().cos() * 1e10).round() / 1e10,
-                "tan" => x.to_radians().tan(), "asin" => x.asin().to_degrees(), "acos" => x.acos().to_degrees(), "atan" => x.atan().to_degrees(),
+                "tan" => { let a = x.rem_euclid(360.); if a == 90. { f64::INFINITY } else if a == 270. { f64::NEG_INFINITY } else { (x.to_radians().tan() * 1e10).round() / 1e10 } }, "asin" => x.asin().to_degrees(), "acos" => x.acos().to_degrees(), "atan" => x.atan().to_degrees(),
                 "ln" => x.ln(), "log" => x.log10(), "e ^" => x.exp(), "10 ^" => 10f64.powf(x), _ => 0. }) }
             "xpos" => Val::N(self.insts[i].x), "ypos" => Val::N(self.insts[i].y), "heading" => Val::N(self.insts[i].dir),
             "scale" => Val::N(self.insts[i].size.round()), "volume" => Val::N(self.insts[i].volume), "tempo" => Val::N(self.tempo),
@@ -495,9 +501,9 @@ impl World {
             "soundLevel" => Val::N(-1.),
             "getUserName" => Val::s(""),
             "timestamp" => Val::N(unix() / 86400. - 10957.),
-            "timeAndDate" => { let u = unix(); let d = (u / 86400.).floor(); Val::N(match &*s!(0).to_lowercase() {
-                "second" => u.rem_euclid(60.).floor(), "minute" => (u / 60.).rem_euclid(60.).floor(), "hour" => (u / 3600.).rem_euclid(24.).floor(),
-                "day of week" | "dayofweek" => (d + 4.).rem_euclid(7.) + 1., _ => 0. }) }
+            "timeAndDate" => { let p = local_parts(); Val::N(match &*s!(0).to_lowercase() {
+                "year" => p[0], "month" => p[1], "date" => p[2], "hour" => p[3], "minute" => p[4], "second" => p[5],
+                "day of week" | "dayofweek" => p[6], _ => 0. }) }
             "touching:" => { let name = s!(0); Val::B(stage::touching(self, i, &name)) }
             "touchingColor:" => { let c = stage::color(&a!(0)); Val::B(stage::touching_color(self, i, c, None)) }
             "color:sees:" => { let mine = stage::color(&a!(0)); let c = stage::color(&a!(1)); Val::B(stage::touching_color(self, i, c, Some(mine))) }
@@ -522,6 +528,46 @@ impl World {
 }
 
 fn unix() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
+
+/// "letter of" counts UTF-16 code units in Scratch, so an emoji has length 2.
+/// A lone surrogate half cannot be a Rust String; return the whole character
+/// for the first half and "" for the second.
+fn letter_of(s: &str, k: f64) -> String {
+    if k < 1. { return String::new(); }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    match units.get(k as usize - 1) {
+        Some(&u) if (0xD800..0xDC00).contains(&u) => units.get(k as usize)
+            .and_then(|&v| char::decode_utf16([u, v]).next()).and_then(Result::ok)
+            .map(String::from).unwrap_or_default(),
+        Some(&u) => char::decode_utf16([u]).next().and_then(Result::ok).map(String::from).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+/// Local calendar parts [year, month, date, hour, minute, second, day of week
+/// with Sunday = 1] for the "current ..." block, which Scratch evaluates in
+/// local time. std has no local-time API, so this calls the C library's
+/// localtime, which every platform's C library provides.
+fn local_parts() -> [f64; 7] {
+    #[repr(C)]
+    struct Tm { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, gmtoff: i64, zone: *const std::ffi::c_char }
+    #[cfg(not(windows))]
+    extern "C" { fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm; }
+    #[cfg(windows)]
+    extern "C" { fn _localtime64_s(result: *mut Tm, timep: *const i64) -> i32; }
+    let t = unix() as i64;
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+    #[cfg(not(windows))]
+    let ok = unsafe { !localtime_r(&t, &mut tm).is_null() };
+    #[cfg(windows)]
+    let ok = unsafe { _localtime64_s(&mut tm, &t) == 0 };
+    if ok {
+        [(tm.year + 1900) as f64, (tm.mon + 1) as f64, tm.mday as f64, tm.hour as f64,
+         tm.min as f64, tm.sec as f64, (tm.wday + 1) as f64]
+    } else {
+        [0.; 7]
+    }
+}
 
 /// Normaliza o argumento de "tecla pressionada" (nome ou código ASCII).
 pub fn key_name(v: &Val) -> String {
