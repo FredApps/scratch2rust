@@ -16,6 +16,7 @@ Then, inside the generated folder: `cargo run --release`. F11 toggles fullscreen
 - Rust (https://rustup.rs).
 - Linux: `libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev` (plus `libgtk-3-dev` for the converter).
 - Projects with custom extensions need a C compiler (QuickJS engine).
+- Prebuilt releases include a Windows x64 executable, a macOS archive, and Linux x86_64 tarball, DEB and AppImage packages.
 
 ## Fidelity
 
@@ -26,7 +27,7 @@ Then, inside the generated folder: `cargo run --release`. F11 toggles fullscreen
 
 ## Known limitations
 
-- No import of TurboWarp Packager HTML, no Android target, no icon/company settings, no DEB/AppImage packaging.
+- No import of TurboWarp Packager HTML, no Android target, no per-project icon/company settings.
 - No video, microphone, text to speech, translate or cloud variables.
 - Extensions that need the DOM, network, Promises or the Scratch VM do not work. Most PenguinMod-only blocks are missing.
 - Collision ignores distorting effects (fisheye, whirl, etc.).

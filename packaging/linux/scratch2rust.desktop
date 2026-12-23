@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Scratch2Rust
+GenericName=Scratch project converter
+Comment=Convert Scratch projects into native Rust players
+Exec=scratch2rust
+Icon=scratch2rust
+Terminal=false
+Categories=Development;
