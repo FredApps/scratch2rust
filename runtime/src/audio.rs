@@ -6,7 +6,9 @@ pub struct Clip { pub channels: usize, pub rate: u32, pub data: Arc<[i16]> }
 impl Clip {
     pub fn mono(rate: u32, data: Vec<i16>) -> Clip { Clip { channels: 1, rate, data: data.into() } }
     pub fn truncate(&mut self, frames: usize) {
-        let n = frames * self.channels;
+        // sampleCount comes from the project file: frames * channels can wrap
+        // in release builds (e.g. 2^63+1 frames, 2 channels -> 2 samples).
+        let Some(n) = frames.checked_mul(self.channels) else { return };
         if n > 0 && n < self.data.len() { self.data = self.data[..n].into(); }
     }
     /// Amostra interpolada do primeiro canal.
@@ -68,7 +70,23 @@ impl Audio {
         self.next
     }
     pub fn playing(&self, id: u64) -> bool { self.active.iter().any(|a| a.0 == id && !a.3.empty()) }
+    /// True when the 64-voice cap is reached; checked before generating a note
+    /// so a dropped note does not pay the generation cost.
+    pub fn voices_full(&self) -> bool { self.active.iter().filter(|a| !a.3.empty()).count() >= 64 }
     pub fn volume(&mut self, owner: usize, v: f64) { self.active.iter().filter(|a| a.1 == owner).for_each(|a| a.3.set_volume(v as f32 / 100.)) }
     pub fn stop_all(&mut self) { self.active.clear() }
     pub fn stop_owner(&mut self, owner: usize) { self.active.retain(|a| a.1 != owner) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn truncate_with_huge_frame_count_keeps_the_clip() {
+        let mut clip = Clip { channels: 2, rate: 44100, data: vec![1; 100].into() };
+        clip.truncate(usize::MAX / 2 + 1);
+        assert_eq!(clip.data.len(), 100);
+        clip.truncate(10);
+        assert_eq!(clip.data.len(), 20);
+    }
 }

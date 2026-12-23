@@ -325,7 +325,10 @@ impl World {
                 let v = n!(0);
                 let secs = n!(1).clamp(0., 100.) * 60. / self.tempo;
                 let s = &self.insts[i];
-                let clip = if op.starts_with("noteOn") { self.music.note(self.sb3, s.instrument, v, secs) }
+                // A looped SB2 note is generated sample by sample (100 beats at
+                // tempo 20 is 300 s); do not generate one the voice cap drops.
+                let clip = if self.audio.voices_full() { None }
+                    else if op.starts_with("noteOn") { self.music.note(self.sb3, s.instrument, v, secs) }
                     else { self.music.drum(self.sb3, op.starts_with("drum:"), v.round() as i64, secs) };
                 if let Some(c) = clip { self.audio.play_note(c, i, s.volume) }
                 t.wait = Wait::Until(self.now + secs); return Some(true)

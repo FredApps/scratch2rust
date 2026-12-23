@@ -23,7 +23,7 @@ fn build(mut l: load::Loaded) -> World {
         let mut procs = HashMap::new();
         for s in t["scripts"].as_array().into_iter().flatten() {
             let Some(script) = s[2].as_array() else { continue };
-            let head = &script[0];
+            let Some(head) = script.first() else { continue };
             let kind = head[0].as_str().unwrap_or("");
             let (first, rest) = data.split_at_mut(1);
             let (vars, lists, gvars, glists) = if i == 0 { (&mut first[0].0, &mut first[0].1, None, None) }
