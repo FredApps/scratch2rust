@@ -18,10 +18,10 @@ pub const FX: [&str; 7] = ["color", "fisheye", "whirl", "pixelate", "mosaic", "b
 
 struct Call { ret_pc: usize, code: Rc<[Ins]>, params: Vec<Val>, warp: bool, loops: usize }
 enum Wait { None, Until(f64), Threads(Vec<u64>), Sound(u64), Answer, Glide { start: f64, dur: f64, from: (f64, f64), to: (f64, f64) } }
-pub struct Thread { id: u64, hat: usize, pub inst: usize, code: Rc<[Ins]>, pc: usize, loops: Vec<f64>, calls: Vec<Call>, wait: Wait, warp: bool, dead: bool }
+pub struct Thread { id: u64, hat: usize, pub inst: usize, code: Rc<[Ins]>, pc: usize, loops: Vec<f64>, calls: Vec<Call>, wait: Wait, warp: bool, dead: bool, note: Option<u64> }
 
 impl Thread {
-    fn stub(&self) -> Thread { Thread { id: self.id, hat: self.hat, inst: self.inst, code: self.code.clone(), pc: 0, loops: vec![], calls: vec![], wait: Wait::None, warp: false, dead: false } }
+    fn stub(&self) -> Thread { Thread { id: self.id, hat: self.hat, inst: self.inst, code: self.code.clone(), pc: 0, loops: vec![], calls: vec![], wait: Wait::None, warp: false, dead: false, note: self.note } }
 }
 
 #[derive(Default)]
@@ -61,7 +61,7 @@ impl World {
                 let old = self.threads.iter().position(|t| t.hat == h && t.inst == i && !t.dead);
                 if old.is_some() && !restart { continue; }
                 self.next_id += 1;
-                let t = Thread { id: self.next_id, hat: h, inst: i, code: code.clone(), pc: 0, loops: vec![], calls: vec![], wait: Wait::None, warp: false, dead: false };
+                let t = Thread { id: self.next_id, hat: h, inst: i, code: code.clone(), pc: 0, loops: vec![], calls: vec![], wait: Wait::None, warp: false, dead: false, note: None };
                 ids.push(t.id);
                 match old { Some(p) => self.threads[p] = t, None => self.threads.push(t) }
             }
@@ -330,7 +330,14 @@ impl World {
                 let clip = if self.audio.voices_full() { None }
                     else if op.starts_with("noteOn") { self.music.note(self.sb3, s.instrument, v, secs) }
                     else { self.music.drum(self.sb3, op.starts_with("drum:"), v.round() as i64, secs) };
-                if let Some(c) = clip { self.audio.play_note(c, i, s.volume) }
+                if let Some(c) = clip {
+                    let id = self.audio.play_note(c, i, s.volume);
+                    // Scratch 2 keeps the note player on the thread, so
+                    // stopping the thread stops the note; drums are not
+                    // kept, and Scratch 3's music extension does not stop
+                    // notes when a target's scripts stop.
+                    if op.starts_with("noteOn") && !self.sb3 { t.note = Some(id); }
+                }
                 t.wait = Wait::Until(self.now + secs); return Some(true)
             }
             "instrument:" | "midiInstrument:" => {
@@ -366,7 +373,23 @@ impl World {
             "stopScripts" => match &*s!(0) {
                 "all" => { self.stop_all(); return Some(false) }
                 "this script" => match t.calls.last() { Some(_) => t.pc = t.code.len(), None => return Some(false) },
-                _ => self.threads.iter_mut().filter(|o| o.inst == i && o.id != t.id).for_each(|o| o.dead = true),
+                _ => {
+                    // Scratch stops the sound a stopped script is waiting
+                    // on: scratch-flash's stopThreadsFor stops the thread's
+                    // sound player, and scratch-vm stops a target's waiting
+                    // sounds on STOP_FOR_TARGET. A sound started with the
+                    // non-waiting play block is not tied to a script and
+                    // keeps playing, as in Scratch. Menu scripts rely on
+                    // this: stop other scripts, then play the new track,
+                    // with no stop-all-sounds block.
+                    let mut sounds = vec![];
+                    for o in self.threads.iter_mut().filter(|o| o.inst == i && o.id != t.id) {
+                        if let Wait::Sound(id) = o.wait { sounds.push(id); }
+                        if let Some(id) = o.note { sounds.push(id); }
+                        o.dead = true;
+                    }
+                    for id in sounds { self.audio.stop(id); }
+                }
             },
             "createCloneOf" => {
                 let name = s!(0);
@@ -587,4 +610,74 @@ pub fn key_name(v: &Val) -> String {
     }
     let s = v.str().to_lowercase();
     if s == " " { "space".into() } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::Clip;
+
+    fn cmd(op: &str, arg: &str) -> Ins {
+        Ins::Cmd(op.into(), Box::new([Expr::Lit(Val::s(arg))]))
+    }
+
+    fn inst(target: usize) -> Inst {
+        Inst { target, x: 0., y: 0., dir: 90., size: 100., visible: true, costume: 0, style: 0,
+            fx: [0.; 7], vars: vec![], lists: vec![], say: None, pen: Default::default(),
+            volume: 100., instrument: 1, pitch: 0., pan: 0., alive: true, clone: false }
+    }
+
+    /// One sprite with two sounds and two menu scripts: the first plays the
+    /// old track until done, the second stops other scripts and plays the
+    /// new track, with no stop-all-sounds block.
+    fn menu_world(first_op: &str) -> World {
+        let clips = vec![Clip::mono(22050, vec![0; 22050]), Clip::mono(22050, vec![0; 22050])];
+        let mut w = World::new(Audio::silent(clips), Ext::new(&[]));
+        w.targets.push(Target { name: "Stage".into(), costumes: vec![], sounds: vec![], procs: HashMap::new() });
+        w.targets.push(Target { name: "Menu".into(), costumes: vec![],
+            sounds: vec![("old".into(), 0), ("new".into(), 1)], procs: HashMap::new() });
+        w.insts.push(inst(0));
+        w.insts.push(inst(1));
+        w.order = vec![1];
+        w.hats.push(Hat { kind: "whenIReceive".into(), arg: "menu-a".into(), target: 1,
+            code: vec![cmd(first_op, "old")].into() });
+        w.hats.push(Hat { kind: "whenIReceive".into(), arg: "menu-b".into(), target: 1,
+            code: vec![cmd("stopScripts", "other scripts in sprite"), cmd("doPlaySoundAndWait", "new")].into() });
+        w
+    }
+
+    fn waiting_sound(w: &World) -> u64 {
+        w.threads.iter().find_map(|t| if let Wait::Sound(id) = t.wait { Some(id) } else { None })
+            .expect("a script is waiting on a sound")
+    }
+
+    #[test]
+    fn stop_other_scripts_stops_the_track_the_stopped_script_was_waiting_on() {
+        let mut w = menu_world("doPlaySoundAndWait");
+        w.start("whenIReceive", Some("menu-a"), None, true);
+        w.tick(&|| 0.);
+        let old = waiting_sound(&w);
+        assert!(w.audio.playing(old));
+        // Menu transition: stop other scripts, then play the new track.
+        w.start("whenIReceive", Some("menu-b"), None, true);
+        w.tick(&|| 0.);
+        assert!(!w.audio.playing(old), "old menu music must stop, as in Scratch");
+        let new = waiting_sound(&w);
+        assert_ne!(new, old);
+        assert!(w.audio.playing(new));
+    }
+
+    #[test]
+    fn stop_other_scripts_leaves_a_non_waiting_sound_playing() {
+        // Scratch only ties a sound to a script for play-until-done; a sound
+        // started with the plain play block is not stopped with the script.
+        let mut w = menu_world("playSound:");
+        w.start("whenIReceive", Some("menu-a"), None, true);
+        w.tick(&|| 0.);
+        w.start("whenIReceive", Some("menu-b"), None, true);
+        w.tick(&|| 0.);
+        let new = waiting_sound(&w);
+        assert!(w.audio.playing(1), "non-waiting sound keeps playing, as in Scratch");
+        assert!(w.audio.playing(new));
+    }
 }
