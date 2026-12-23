@@ -172,6 +172,15 @@ fn toml_string(value: &str) -> io::Result<String> {
     serde_json::to_string(value).map_err(io::Error::other)
 }
 
+fn replace_project_lock_version(text: &str, version: &str) -> io::Result<String> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let new = toml_string(version)?;
+    Ok(text.replace(
+        "name = \"project\"\nversion = \"1.0.0\"",
+        &format!("name = \"project\"\nversion = {new}"),
+    ))
+}
+
 fn rc_escape(value: &str) -> String {
     value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>()
         .replace('\\', "\\\\").replace('"', "\\\"")
@@ -295,12 +304,7 @@ pub fn export(input: &Path, info: &Info, options: &Options, icon: Option<&Path>,
             }
         }
         if *name == "Cargo.lock" {
-            let version = toml_string(&options.version)?;
-            for newline in ["\r\n", "\n"] {
-                let old = format!("name = \"project\"{newline}version = \"1.0.0\"");
-                let new = format!("name = \"project\"{newline}version = {version}");
-                text = text.replace(&old, &new);
-            }
+            text = replace_project_lock_version(&text, &options.version)?;
         }
         if *name == "Cargo.toml" && extensions > 0 {
             // The template is embedded with include_str!, so a Windows checkout
@@ -350,6 +354,12 @@ pub fn export(input: &Path, info: &Info, options: &Options, icon: Option<&Path>,
 mod tests {
     use super::*;
     fn info() -> Info { Info { kind: Kind::Sb3, project: serde_json::json!({}), svg: String::new(), music: false } }
+    #[test]
+    fn updates_project_version_with_windows_line_endings() {
+        let lock = "[[package]]\r\nname = \"project\"\r\nversion = \"1.0.0\"\r\n";
+        let updated = replace_project_lock_version(lock, "2.3.4").unwrap();
+        assert!(updated.contains("name = \"project\"\nversion = \"2.3.4\""));
+    }
     fn temp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("scratch2rust-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
