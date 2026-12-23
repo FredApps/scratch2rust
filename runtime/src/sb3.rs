@@ -1,5 +1,6 @@
 //! SB3 / TurboWarp / PMP -> formato de arrays do SB2, que o compilador executa.
 use serde_json::{json, Map, Value as J};
+use std::collections::HashSet;
 
 /// (opcode SB3, nome interno, entradas/campos na ordem; "*" marca substack)
 const TABLE: &[(&str, &str, &str)] = &[
@@ -52,61 +53,87 @@ const TABLE: &[(&str, &str, &str)] = &[
 
 fn field(b: &J, n: &str) -> J { b["fields"][n][0].clone() }
 
-fn input(blocks: &J, b: &J, name: &str) -> J {
+/// Guards against hostile block graphs. In a valid project every block has
+/// exactly one parent, so a second visit to the same id means the graph is
+/// cyclic or shared: following it again would recurse forever (cycle) or
+/// expand exponentially (one block referenced from two inputs, doubling at
+/// each level). Depth and node budgets are backstops for deep acyclic graphs.
+#[derive(Default)]
+struct Guard { seen: HashSet<String>, depth: usize, nodes: usize }
+impl Guard {
+    fn enter(&mut self, id: &str) -> bool {
+        self.nodes += 1;
+        self.nodes <= 500_000 && self.seen.insert(id.to_string())
+    }
+}
+
+fn input(blocks: &J, b: &J, name: &str, g: &mut Guard) -> J {
     if !b["fields"][name].is_null() { return field(b, name); }
     let inp = &b["inputs"][name];
     match &inp[1] {
-        J::String(id) => expr(blocks, id),
+        J::String(id) => expr(blocks, id, g),
         J::Array(p) => primitive(p),
         _ => J::Null,
     }
 }
 fn primitive(p: &[J]) -> J {
     match p.first().and_then(J::as_i64) {
-        Some(12) => json!(["readVariable", p[1]]),
-        Some(13) => json!(["contentsOfList:", p[1]]),
+        Some(12) => json!(["readVariable", p.get(1).cloned().unwrap_or(J::Null)]),
+        Some(13) => json!(["contentsOfList:", p.get(1).cloned().unwrap_or(J::Null)]),
         _ => p.get(1).cloned().unwrap_or(J::Null),
     }
 }
-fn expr(blocks: &J, id: &str) -> J {
+fn expr(blocks: &J, id: &str, g: &mut Guard) -> J {
+    if g.depth >= 512 || !g.enter(id) { return J::Null; }
+    g.depth += 1;
     let b = &blocks[id];
-    if let Some(p) = b.as_array() { return primitive(p); }
+    let out = if let Some(p) = b.as_array() { primitive(p) }
     // blocos-menu (sombra): o valor é o único campo
-    if b["shadow"].as_bool() == Some(true) {
-        if let Some(f) = b["fields"].as_object().and_then(|m| m.values().next()) { return f[0].clone(); }
-    }
-    match b["opcode"].as_str().unwrap_or("") {
-        "argument_reporter_string_number" | "argument_reporter_boolean" => json!(["getParam", field(b, "VALUE")]),
-        "data_variable" => json!(["readVariable", field(b, "VARIABLE")]),
-        "data_listcontents" => json!(["contentsOfList:", field(b, "LIST")]),
-        _ => stmt(blocks, b),
-    }
+    else if b["shadow"].as_bool() == Some(true) && b["fields"].as_object().is_some_and(|m| !m.is_empty()) {
+        b["fields"].as_object().and_then(|m| m.values().next()).map(|f| f[0].clone()).unwrap_or(J::Null)
+    } else {
+        match b["opcode"].as_str().unwrap_or("") {
+            "argument_reporter_string_number" | "argument_reporter_boolean" => json!(["getParam", field(b, "VALUE")]),
+            "data_variable" => json!(["readVariable", field(b, "VARIABLE")]),
+            "data_listcontents" => json!(["contentsOfList:", field(b, "LIST")]),
+            _ => stmt(blocks, b, g),
+        }
+    };
+    g.depth -= 1;
+    out
 }
-fn chain<'a>(blocks: &'a J, mut id: Option<&'a str>) -> Vec<J> {
+fn chain<'a>(blocks: &'a J, mut id: Option<&'a str>, g: &mut Guard) -> Vec<J> {
     let mut out = vec![];
     while let Some(i) = id {
         let b = &blocks[i];
-        if b.is_null() || out.len() > 100_000 { break; }
-        out.push(stmt(blocks, b));
+        if b.is_null() || out.len() > 100_000 || !g.enter(i) { break; }
+        out.push(stmt(blocks, b, g));
         id = b["next"].as_str();
     }
     out
 }
-fn stmt(blocks: &J, b: &J) -> J {
+fn stmt(blocks: &J, b: &J, g: &mut Guard) -> J {
+    if g.depth >= 512 { return J::Null; }
+    g.depth += 1;
+    let out = stmt_inner(blocks, b, g);
+    g.depth -= 1;
+    out
+}
+fn stmt_inner(blocks: &J, b: &J, g: &mut Guard) -> J {
     let op = b["opcode"].as_str().unwrap_or("");
     if op == "procedures_call" {
         let m = &b["mutation"];
         let ids: Vec<String> = serde_json::from_str(m["argumentids"].as_str().unwrap_or("[]")).unwrap_or_default();
         let mut a = vec![json!("call"), m["proccode"].clone()];
-        a.extend(ids.iter().map(|i| input(blocks, b, i)));
+        a.extend(ids.iter().map(|i| input(blocks, b, i, g)));
         return J::Array(a);
     }
     if let Some((_, name, args)) = TABLE.iter().find(|t| t.0 == op) {
         let mut a = vec![json!(name)];
         for n in args.split_whitespace() {
             a.push(match n.strip_prefix('*') {
-                Some(s) => J::Array(chain(blocks, b["inputs"][s][1].as_str())),
-                None => input(blocks, b, n),
+                Some(s) => J::Array(chain(blocks, b["inputs"][s][1].as_str(), g)),
+                None => input(blocks, b, n, g),
             });
         }
         return J::Array(a);
@@ -114,7 +141,7 @@ fn stmt(blocks: &J, b: &J) -> J {
     // bloco de extensão: ["__ext", opcode, {argumento: valor}]
     let mut args = Map::new();
     for key in ["inputs", "fields"] {
-        for n in b[key].as_object().into_iter().flat_map(|m| m.keys()) { args.insert(n.clone(), input(blocks, b, n)); }
+        for n in b[key].as_object().into_iter().flat_map(|m| m.keys()) { args.insert(n.clone(), input(blocks, b, n, g)); }
     }
     json!(["__ext", op, args])
 }
@@ -127,6 +154,7 @@ pub fn convert(p: &J) -> J {
     targets.sort_by_key(|t| t["layerOrder"].as_i64().unwrap_or(0));
     for t in targets {
         let blocks = &t["blocks"];
+        let mut guard = Guard::default();
         let mut scripts = vec![];
         for b in blocks.as_object().into_iter().flat_map(|m| m.values()) {
             if b["topLevel"].as_bool() != Some(true) { continue; }
@@ -137,7 +165,7 @@ pub fn convert(p: &J) -> J {
                 "event_whenthisspriteclicked" | "event_whenstageclicked" => json!(["whenClicked"]),
                 "event_whenbackdropswitchesto" => json!(["whenSceneStarts", field(b, "BACKDROP")]),
                 "control_start_as_clone" => json!(["whenCloned"]),
-                "event_whengreaterthan" => json!(["whenSensorGreaterThan", field(b, "WHENGREATERTHANMENU"), input(blocks, b, "VALUE")]),
+                "event_whengreaterthan" => json!(["whenSensorGreaterThan", field(b, "WHENGREATERTHANMENU"), input(blocks, b, "VALUE", &mut guard)]),
                 "procedures_definition" => {
                     let proto = &blocks[b["inputs"]["custom_block"][1].as_str().unwrap_or("")]["mutation"];
                     let names: J = serde_json::from_str(proto["argumentnames"].as_str().unwrap_or("[]")).unwrap_or(json!([]));
@@ -147,7 +175,7 @@ pub fn convert(p: &J) -> J {
                 _ => continue,
             };
             let mut s = vec![head];
-            s.extend(chain(blocks, b["next"].as_str()));
+            s.extend(chain(blocks, b["next"].as_str(), &mut guard));
             scripts.push(json!([0, 0, s]));
         }
         let costumes: Vec<J> = t["costumes"].as_array().into_iter().flatten().map(|c| json!({
@@ -175,4 +203,52 @@ pub fn convert(p: &J) -> J {
     }
     stage["children"] = json!(children);
     stage
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn project(blocks: J) -> J {
+        json!({"targets": [{"isStage": true, "name": "Stage", "blocks": blocks,
+            "costumes": [], "sounds": [], "variables": {}, "lists": {}}], "monitors": []})
+    }
+    fn block(opcode: &str, next: J, inputs: J) -> J {
+        json!({"opcode": opcode, "next": next, "parent": null, "inputs": inputs,
+               "fields": {}, "shadow": false, "topLevel": false})
+    }
+    #[test]
+    fn cyclic_block_reference_terminates() {
+        // "a" is a control_if whose condition is itself.
+        let mut blocks = Map::new();
+        blocks.insert("hat".into(), json!({"opcode": "event_whenflagclicked", "next": "a",
+            "inputs": {}, "fields": {}, "shadow": false, "topLevel": true}));
+        blocks.insert("a".into(), block("control_if", J::Null, json!({"CONDITION": [2, "a"]})));
+        let out = convert(&project(J::Object(blocks)));
+        assert!(out.to_string().contains("doIf"));
+    }
+    #[test]
+    fn shared_block_reference_does_not_expand_exponentially() {
+        // Each operator_add references the next block from both inputs: without
+        // a visited set this is 2^30 nodes from 31 blocks.
+        let mut blocks = Map::new();
+        blocks.insert("hat".into(), json!({"opcode": "event_whenflagclicked", "next": "s",
+            "inputs": {}, "fields": {}, "shadow": false, "topLevel": true}));
+        blocks.insert("s".into(), json!({"opcode": "data_setvariableto", "next": null,
+            "inputs": {"VALUE": [3, "b0"]}, "fields": {"VARIABLE": ["x", null]},
+            "shadow": false, "topLevel": false}));
+        for i in 0..30 {
+            let next = format!("b{}", i + 1);
+            blocks.insert(format!("b{i}"), block("operator_add", J::Null,
+                json!({"NUM1": [3, next], "NUM2": [3, next]})));
+        }
+        blocks.insert("b30".into(), block("operator_add", J::Null,
+            json!({"NUM1": [1, [4, "1"]], "NUM2": [1, [4, "2"]]})));
+        let out = convert(&project(J::Object(blocks)));
+        assert!(out.to_string().len() < 10_000);
+    }
+    #[test]
+    fn one_element_primitive_does_not_panic() {
+        assert_eq!(primitive(&[json!(12)]), json!(["readVariable", J::Null]));
+        assert_eq!(primitive(&[json!(13)]), json!(["contentsOfList:", J::Null]));
+    }
 }
