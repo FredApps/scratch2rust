@@ -101,12 +101,18 @@ fn same(a: &[u8], b: [u8; 3]) -> bool { a[0] & 0xF8 == b[0] & 0xF8 && a[1] & 0xF
 pub fn touching_color(w: &World, i: usize, target: [u8; 3], mine: Option<[u8; 3]>) -> bool {
     let Some(me) = xf(w, i) else { return false };
     // de cima para baixo: o primeiro pixel opaco é o que se vê
-    let others: Vec<Xf> = w.order.iter().rev().chain([&0]).filter(|&&o| o != i && w.insts[o].visible).filter_map(|&o| xf(w, o)).filter(|t| t.ghost < 100.).collect();
+    // Draw order is backdrop, then pen layer, then sprites: the first opaque
+    // pixel from the top is a sprite above the pen trail, then the trail,
+    // then the backdrop. Checking the pen first reported trail colours that
+    // a sprite was covering.
+    let sprites: Vec<Xf> = w.order.iter().rev().filter(|&&o| o != i && w.insts[o].visible).filter_map(|&o| xf(w, o)).filter(|t| t.ghost < 100.).collect();
+    let backdrop = xf(w, 0).filter(|t| t.ghost < 100.);
     scan(me.bounds(), |x, y| {
         let Some(p) = me.sample(x, y) else { return false };
         if mine.is_some_and(|m| !same(&p, m)) { return false; }
+        if let Some(q) = sprites.iter().find_map(|o| o.sample(x, y).filter(|q| q[3] > 127)) { return same(&q, target); }
         if let Some(q) = w.pen_layer.sample(x, y) { return same(&q, target); }
-        let q = others.iter().find_map(|o| o.sample(x, y).filter(|q| q[3] > 127)).unwrap_or([255; 4]);
+        let q = backdrop.as_ref().and_then(|o| o.sample(x, y).filter(|q| q[3] > 127)).unwrap_or([255; 4]);
         same(&q, target)
     })
 }
