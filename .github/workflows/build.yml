@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: [ubuntu-22.04, ubuntu-22.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -37,13 +37,15 @@ jobs:
       - name: Package platform binary
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          ARCH=x86_64
+          if [ "$RUNNER_ARCH" = "ARM64" ]; then ARCH=arm64; fi
           mkdir -p dist
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/scratch2rust.exe "dist/scratch2rust-$VERSION-windows-x86_64.exe"
+            cp target/release/scratch2rust.exe "dist/scratch2rust-$VERSION-windows-$ARCH.exe"
           elif [ "$RUNNER_OS" = "macOS" ]; then
             tar -C target/release -czf "dist/scratch2rust-$VERSION-macos.tar.gz" scratch2rust
           else
-            tar -C target/release -czf "dist/scratch2rust-$VERSION-linux-x86_64.tar.gz" scratch2rust
+            tar -C target/release -czf "dist/scratch2rust-$VERSION-linux-$ARCH.tar.gz" scratch2rust
           fi
       - name: Install cargo-deb
         if: runner.os == 'Linux'
@@ -55,8 +57,15 @@ jobs:
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           cargo deb --no-build --locked
-          mv target/debian/scratch2rust_*_amd64.deb "dist/scratch2rust-${VERSION}-linux-amd64.deb"
-          bash packaging/linux/build-appimage.sh "$VERSION" dist
+          DEB_ARCH=$(dpkg --print-architecture)
+          mv target/debian/scratch2rust_*_"$DEB_ARCH".deb "dist/scratch2rust-${VERSION}-linux-${DEB_ARCH}.deb"
+          SCRIPT=packaging/linux/build-appimage.sh
+          if [ "$RUNNER_ARCH" = "ARM64" ]; then
+            # o script é fixo em x86_64; no ARM64 usa uma cópia com o appimagetool aarch64
+            sed 's/x86_64/aarch64/g' "$SCRIPT" > packaging/linux/build-appimage-aarch64.sh
+            SCRIPT=packaging/linux/build-appimage-aarch64.sh
+          fi
+          bash "$SCRIPT" "$VERSION" dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build-${{ matrix.os }}
@@ -72,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-22.04, ubuntu-22.04-arm, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -93,7 +102,8 @@ jobs:
           cd "$RUNNER_TEMP/project"
           mkdir -p fonts ext music projects
           printf 'CI fixture' > title.txt
-          python3 -c "import zipfile; z=zipfile.ZipFile('projects/project.sb','w'); z.writestr('project.json','{\"targets\":[]}'); z.close()"
+          PY=$(command -v python3 || command -v python)
+          "$PY" -c "import zipfile; z=zipfile.ZipFile('projects/project.sb','w'); z.writestr('project.json','{\"targets\":[]}'); z.close()"
       - name: Test and build the runtime template
         working-directory: ${{ runner.temp }}/project
         run: |
@@ -104,7 +114,12 @@ jobs:
           else
             test -f target/release/project
           fi
-          cargo build --release --locked --features ext
+          # rquickjs-sys 0.9 não traz bindings para aarch64-pc-windows-msvc
+          if [ "$RUNNER_OS" = "Windows" ] && [ "$RUNNER_ARCH" = "ARM64" ]; then
+            echo "::warning::Extensões (QuickJS) não são testadas no Windows ARM64"
+          else
+            cargo build --release --locked --features ext
+          fi
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
