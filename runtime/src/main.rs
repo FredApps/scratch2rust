@@ -141,7 +141,7 @@ async fn main() {
         let z = (sw / 480.).min(sh / 360.).max(0.1);
         let o = vec2((sw - 480. * z) / 2., BAR + (sh - 360. * z) / 2.);
         handle_input(&mut world, o, z);
-        ui::sliders(&mut world, o, z);
+        ui::sliders(&mut world, o, z, font.as_ref());
         let (mx, my) = mouse_position();
         if is_mouse_button_pressed(MouseButton::Left) && my < BAR {
             if mx < 40. { world.now = get_time(); world.green_flag() } else if mx < 80. { world.stop_all() }

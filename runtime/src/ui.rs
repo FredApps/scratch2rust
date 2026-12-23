@@ -108,7 +108,11 @@ fn list(p: &Pen, w: &World, m: &Monitor) {
         let ix = x + 10. + p.width(&index, 10.);
         let iw = x + bw - 5. - ix;
         p.readout(ix, iy, iw, 20., orange);
-        let mut s = format(item);
+        // Cap before measuring: popping one character at a time and
+        // re-measuring the whole string is O(n^2) per row per frame, so a
+        // long list item (e.g. a save code) froze the window. The cap is
+        // sized from the row width so wide monitors still fill.
+        let mut s: String = format(item).chars().take(((iw / 2.) as usize).max(64)).collect();
         while !s.is_empty() && p.width(&s, 11.) > iw - 8. { s.pop(); }
         p.text(&s, ix + 4., iy + 14., 11., WHITE, !p.sb3);
     }
@@ -117,18 +121,25 @@ fn list(p: &Pen, w: &World, m: &Monitor) {
 }
 
 /// Arrastar o controle deslizante altera a variável.
-pub fn sliders(w: &mut World, o: Vec2, z: f32) {
+pub fn sliders(w: &mut World, o: Vec2, z: f32, font: Option<&Font>) {
     if !is_mouse_button_down(MouseButton::Left) { return; }
     let (mx, my) = mouse_position();
     let (sx, sy) = ((mx - o.x) / z, (my - o.y) / z);
     for k in 0..w.monitors.len() {
         let m = &w.monitors[k];
         if !m.visible || m.list || m.mode != 3 { continue; }
-        let pen = Pen { o, z, font: None, sb3: w.sb3 };
-        let tw = (pen.width(&m.label, 12.) + 66.).max(80.) - 12.;
-        let ty = m.y + if w.sb3 { 25. } else { 22. };
-        if sx < m.x || sx > m.x + tw + 12. || (sy - ty - 3.).abs() > 7. { continue; }
-        let t = (((sx - m.x - 11.) / (tw - 10.)).clamp(0., 1.)) as f64;
+        // Same geometry as variable() draws, measured with the same font:
+        // previously the hit test assumed a fixed width and no font, so the
+        // cursor-to-value mapping disagreed with the drawn track.
+        let pen = Pen { o, z, font, sb3: w.sb3 };
+        let (label_size, value_size) = if w.sb3 { (12., 12.) } else { (11., 10.) };
+        let Some(raw) = w.insts.get(m.inst).and_then(|s| s.vars.get(m.idx)).map(|v| &v.1) else { continue };
+        let lw = pen.width(&m.label, label_size);
+        let vw = (pen.width(&format(raw), value_size) + if w.sb3 { 10. } else { 5. }).max(40.);
+        let bw = if w.sb3 { lw + vw + 26. } else { lw + vw + 20. };
+        let (tx, ty, tw) = (m.x + 6., m.y + if w.sb3 { 25. } else { 22. }, bw - 12.);
+        if sx < tx - 5. || sx > tx + tw + 5. || (sy - ty - 3.).abs() > 7. { continue; }
+        let t = (((sx - tx - 5.) / (tw - 10.)).clamp(0., 1.)) as f64;
         let mut v = m.min + t * (m.max - m.min);
         if m.min.fract() == 0. && m.max.fract() == 0. { v = v.round() }
         let (inst, idx) = (m.inst, m.idx);
