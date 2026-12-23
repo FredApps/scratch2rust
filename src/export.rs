@@ -12,7 +12,9 @@ const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "Cargo.lock", "build.rs", 
 /// reused here: it packages a `scratch2rust` binary, cargo-deb metadata and
 /// packaging/ files that an exported project does not have.
 const GAME_WORKFLOW: &str = r#"name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -21,25 +23,94 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            binary: target/release/project
+          - os: ubuntu-22.04
           - os: windows-latest
-            binary: target/release/project.exe
           - os: macos-latest
-            binary: target/release/project
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $rc = Get-ChildItem $kits -Directory | Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\rc.exe' } |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $rc) { throw 'Windows SDK resource compiler rc.exe was not found on this runner.' }
+          Add-Content -Path $env:GITHUB_ENV -Value "WindowsSdkVerBinPath=$(Split-Path (Split-Path $rc -Parent) -Parent)"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev libxkbcommon-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev libxkbcommon-dev pkg-config librsvg2-bin curl file
       - run: cargo build --release --locked
+      - if: runner.os == 'Windows'
+        run: test -f target/release/project.exe
+      - if: runner.os == 'macOS'
+        run: test -f target/release/project
+      - if: runner.os == 'Linux'
+        run: |
+          test -f target/release/project
+          mkdir -p dist
+          mkdir -p target/AppDir/usr/bin target/AppDir/usr/share/applications \
+            target/AppDir/usr/share/icons/hicolor/256x256/apps
+          install -m755 target/release/project target/AppDir/usr/bin/project
+          if [ -f icon.png ]; then
+            install -m644 icon.png target/AppDir/project.png
+          else
+            printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><rect width="256" height="256" rx="40" fill="rgb(76,151,255)"/><path d="M75 58h106v35h-71v33h61v34h-61v38H75z" fill="white"/></svg>' > target/AppDir/project.svg
+            rsvg-convert -w 256 -h 256 target/AppDir/project.svg -o target/AppDir/project.png
+          fi
+          install -m644 target/AppDir/project.png \
+            target/AppDir/usr/share/icons/hicolor/256x256/apps/project.png
+          cat > target/AppDir/project.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Scratch Project
+          Exec=project
+          Icon=project
+          Categories=Game;
+          EOF
+          chmod 644 target/AppDir/project.desktop
+          install -m644 target/AppDir/project.desktop target/AppDir/usr/share/applications/project.desktop
+          ln -sf usr/bin/project target/AppDir/AppRun
+          chmod +x target/AppDir/AppRun
+          curl -fsSL -o target/appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL -o target/runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          chmod +x target/appimagetool-x86_64.AppImage
+          ARCH=x86_64 target/appimagetool-x86_64.AppImage --appimage-extract-and-run --no-appstream \
+            --runtime-file target/runtime-x86_64 target/AppDir dist/project-linux-x86_64.AppImage
+      - if: runner.os == 'Windows'
+        run: mkdir -p dist && cp target/release/project.exe dist/project-windows-x86_64.exe
+      - if: runner.os == 'macOS'
+        run: mkdir -p dist && tar -C target/release -czf "dist/project-macos-${{ runner.arch }}.tar.gz" project
+      - if: runner.os == 'Linux'
+        run: mkdir -p dist && tar -C target/release -czf dist/project-linux-x86_64.tar.gz project
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: project-${{ matrix.os }}
-          path: |
-            ${{ matrix.binary }}
-            projects/project.sb
+          path: dist/*
           if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist/*
+          generate_release_notes: true
 "#;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -423,6 +494,17 @@ mod tests {
         d
     }
     #[test]
+    fn example_sb3_is_a_valid_two_target_project() {
+        let out = temp("example-sb3");
+        let input = out.join("hello-sprite.sb3");
+        fs::write(&input, include_bytes!("../examples/hello-sprite.sb3")).unwrap();
+        let info = inspect(&input).unwrap();
+        assert_eq!(info.kind, Kind::Sb3);
+        assert_eq!(info.project["targets"].as_array().unwrap().len(), 2);
+        assert_eq!(info.project["targets"][1]["blocks"]["say"]["opcode"], "looks_say");
+        let _ = fs::remove_dir_all(&out);
+    }
+    #[test]
     fn refuses_to_overwrite_a_folder_that_is_not_a_previous_export() {
         let out = temp("overwrite");
         fs::write(out.join("Cargo.toml"), "sentinel").unwrap();
@@ -461,8 +543,13 @@ mod tests {
         let workflow = fs::read_to_string(destination.join(".github/workflows/build.yml")).unwrap();
         assert!(workflow.contains("target/release/project"));
         assert!(workflow.contains("target/release/project.exe"));
-        assert!(workflow.contains("projects/project.sb"));
-        assert!(!workflow.contains("target/release/scratch2rust"));
+        assert!(workflow.contains("project-linux-x86_64.AppImage"));
+        assert!(workflow.contains("project-windows-x86_64.exe"));
+        assert!(workflow.contains("project-macos-${{ runner.arch }}.tar.gz"));
+        assert!(workflow.contains("WindowsSdkVerBinPath"));
+        assert!(workflow.contains("dtolnay/rust-toolchain"));
+        assert!(workflow.contains("actions/download-artifact"));
+        assert!(workflow.contains("softprops/action-gh-release"));
         assert!(workflow.contains("if-no-files-found: error"));
         let resource = fs::read_to_string(destination.join("version.rc")).unwrap();
         assert!(resource.contains("CompanyName\", \"Scratch Studio"));
