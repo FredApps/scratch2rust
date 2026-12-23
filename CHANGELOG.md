@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 (2026-12-23)
+### Fixed
+- Fixed exported game builds and release artifacts across platforms, including Windows SDK lookup, artifact paths, and Cargo.lock version updates.
+- Fixed runtime sound stopping and audio-sink completion behavior.
+- Improved project conversion and loading reliability with safer block handling and bounded asset decoding.
+- Fixed VM and rendering edge cases affecting clone cleanup, monitors, input, and value handling.
+
 ## 1.0.0 (2026-12-22)
 
 First stable release.
