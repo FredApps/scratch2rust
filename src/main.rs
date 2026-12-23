@@ -83,8 +83,8 @@ impl eframe::App for App {
                     ui.label("Descrição do programa");
                     ui.text_edit_multiline(&mut self.options.description);
                     ui.horizontal(|ui| {
-                        if ui.button("Ícone PNG…").clicked() {
-                            self.icon = rfd::FileDialog::new().add_filter("PNG", &["png"]).pick_file();
+                        if ui.button("Ícone PNG/ICO/EXE…").clicked() {
+                            self.icon = rfd::FileDialog::new().add_filter("PNG, ICO ou EXE", &["png", "ico", "exe"]).pick_file();
                         }
                         if let Some(path) = &self.icon {
                             ui.label(path.file_name().unwrap_or_default().to_string_lossy());

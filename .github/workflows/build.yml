@@ -86,9 +86,9 @@ jobs:
         run: |
           cp -r runtime "$RUNNER_TEMP/project"
           cd "$RUNNER_TEMP/project"
-          mkdir -p fonts ext music
+          mkdir -p fonts ext music projects
           printf 'CI fixture' > title.txt
-          python3 -c "import zipfile; z=zipfile.ZipFile('project.sb','w'); z.writestr('project.json','{\"targets\":[]}'); z.close()"
+          python3 -c "import zipfile; z=zipfile.ZipFile('projects/project.sb','w'); z.writestr('project.json','{\"targets\":[]}'); z.close()"
       - name: Test and build the runtime template
         working-directory: ${{ runner.temp }}/project
         run: |
