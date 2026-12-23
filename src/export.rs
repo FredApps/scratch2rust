@@ -5,8 +5,34 @@ use std::{fs, io::{self, Read}, path::Path, process::Command};
 include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
 
 macro_rules! files { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../runtime/", $f)))),*] } }
-const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "build.rs", "src/main.rs", "src/value.rs", "src/sb2.rs", "src/sb3.rs", "src/compile.rs",
+const RUNTIME: &[(&str, &str)] = files!("Cargo.toml", "Cargo.lock", "build.rs", "src/main.rs", "src/value.rs", "src/sb2.rs", "src/sb3.rs", "src/compile.rs",
     "src/vm.rs", "src/stage.rs", "src/ui.rs", "src/audio.rs", "src/music.rs", "src/music_tables.rs", "src/flash.rs", "src/ext.rs", "src/load.rs");
+
+/// Workflow written into exported games. The converter's own workflow cannot be
+/// reused here: it packages a `scratch2rust` binary, cargo-deb metadata and
+/// packaging/ files that an exported project does not have.
+const GAME_WORKFLOW: &str = r#"name: build
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jogo-${{ matrix.os }}
+          path: target/release/jogo*
+          if-no-files-found: error
+"#;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Kind { Sb2, Sb3, Pmp }
@@ -130,7 +156,7 @@ pub fn export(input: &Path, info: &Info, title: &str, out: &Path) -> io::Result<
     }
     fs::write(out.join("ext/.gitkeep"), "")?;
     fs::write(out.join("title.txt"), title)?;
-    fs::write(out.join(".github/workflows/build.yml"), include_str!("../.github/workflows/build.yml"))?;
+    fs::write(out.join(".github/workflows/build.yml"), GAME_WORKFLOW)?;
     fs::copy(input, out.join("project.sb"))?;
     Ok(notes)
 }

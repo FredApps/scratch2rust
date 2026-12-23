@@ -14,7 +14,7 @@ Then, inside the generated folder: `cargo run --release`. F11 toggles fullscreen
 ## Requirements
 
 - Rust (https://rustup.rs).
-- Linux: `libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev` (plus `libgtk-3-dev` for the converter).
+- Linux: `libasound2-dev libgl1-mesa-dev libx11-dev libxi-dev` (for the exported game; the converter itself needs none of these).
 - Projects with custom extensions need a C compiler (QuickJS engine).
 - Prebuilt releases include a Windows x64 executable, a macOS archive, and Linux x86_64 tarball, DEB and AppImage packages.
 
