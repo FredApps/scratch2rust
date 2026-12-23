@@ -1,6 +1,6 @@
 //! Gera o projeto Rust: runtime, o projeto original, só as fontes usadas e as extensões.
 use serde_json::Value as J;
-use std::{fs, io::{self, Read}, path::Path, process::Command};
+use std::{fs, io::{self, Cursor, Read}, path::Path, process::Command};
 
 include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
 
@@ -134,21 +134,62 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
     o.status.success().then_some(o.stdout)
 }
 
-fn validate_png(path: &Path, max_dimension: u32) -> io::Result<Vec<u8>> {
-    let data = fs::read(path)?;
+fn validate_png(data: &[u8], name: &str, max_dimension: u32) -> io::Result<()> {
     if data.get(..8) != Some(b"\x89PNG\r\n\x1a\n") {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} não é um PNG válido.", path.display())));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name} não é um PNG válido.")));
     }
     if data.len() < 24 || &data[12..16] != b"IHDR" {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} não contém um cabeçalho PNG válido.", path.display())));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name} não contém um cabeçalho PNG válido.")));
     }
     let width = u32::from_be_bytes(data[16..20].try_into().unwrap());
     let height = u32::from_be_bytes(data[20..24].try_into().unwrap());
     if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
         return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            format!("As dimensões do PNG devem ficar entre 1 e {max_dimension} pixels: {}.", path.display())));
+            format!("As dimensões da imagem devem ficar entre 1 e {max_dimension} pixels: {name}.")));
     }
-    Ok(data)
+    Ok(())
+}
+
+fn decode_ico(data: &[u8], name: &str) -> io::Result<Vec<u8>> {
+    let directory = ico::IconDir::read(Cursor::new(data))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{name} não é um ícone ICO válido: {error}")))?;
+    let entry = directory.entries().iter()
+        .filter(|entry| entry.width() <= 256 && entry.height() <= 256)
+        .max_by_key(|entry| entry.width() * entry.height())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{name} não contém um ícone de até 256 × 256 pixels.")))?;
+    let image = entry.decode()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("Não foi possível decodificar o ícone de {name}: {error}")))?;
+    let mut png = Vec::new();
+    image.write_png(&mut png)?;
+    validate_png(&png, name, 256)?;
+    Ok(png)
+}
+
+fn load_icon(path: &Path) -> io::Result<Vec<u8>> {
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+    let data = fs::read(path)?;
+    let name = path.display().to_string();
+    let png = match extension.to_ascii_lowercase().as_str() {
+        "png" => {
+            validate_png(&data, &name, 256)?;
+            data
+        }
+        "ico" => decode_ico(&data, &name)?,
+        "exe" => {
+            let pe = pelite::PeFile::from_bytes(&data)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{name} não é um executável Windows válido: {error}")))?;
+            let resources = pe.resources()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{name} não contém recursos de ícone: {error}")))?;
+            let mut icons = resources.icons().filter_map(Result::ok);
+            let (_, icon) = icons.next()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{name} não contém ícones.")))?;
+            let mut ico = Vec::new();
+            icon.write(&mut ico)?;
+            decode_ico(&ico, &name)?
+        }
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "O ícone deve ser um arquivo PNG, ICO ou EXE.")),
+    };
+    Ok(png)
 }
 
 fn json_options(options: &Options) -> io::Result<String> {
@@ -255,22 +296,28 @@ pub fn export(input: &Path, info: &Info, options: &Options, icon: Option<&Path>,
     if !(320..=7680).contains(&width) || !(240..=4320).contains(&height) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "A resolução deve ficar entre 320×240 e 7680×4320."));
     }
-    let icon_bytes = icon.map(|path| validate_png(path, 256)).transpose()?;
-    let cursor_bytes = cursor.map(|path| validate_png(path, 512)).transpose()?;
+    let icon_bytes = icon.map(load_icon).transpose()?;
+    let cursor_bytes = cursor.map(|path| -> io::Result<Vec<u8>> {
+        let data = fs::read(path)?;
+        validate_png(&data, &path.display().to_string(), 512)?;
+        Ok(data)
+    }).transpose()?;
     let resource = version_resource(options, icon.is_some())?;
-    // Re-exporting from an export's own project.sb would truncate it to 0 bytes:
+    // Re-exporting from an export's own project file would delete or truncate it:
     // fs::copy opens the destination (the same file) before reading the source.
     if let Ok(src) = input.canonicalize() {
         let source_copy = input.file_name().map(|n| out.join("projects").join(n));
         if out.join("project.sb").canonicalize().is_ok_and(|dst| src == dst)
+            || out.join("projects/project.sb").canonicalize().is_ok_and(|dst| src == dst)
             || source_copy.and_then(|p| p.canonicalize().ok()).is_some_and(|dst| src == dst) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput,
                 "A entrada já está dentro da pasta de saída; escolha outra pasta."));
         }
     }
     // Refuse to overwrite a folder that is not a previous export: export writes
-    // Cargo.toml, build.rs, src/*.rs and deletes files under fonts/ext/music.
-    let previous = out.join("project.sb").exists() && out.join("title.txt").exists();
+    // Cargo.toml, build.rs, src/*.rs and deletes files under fonts/ext/music/projects.
+    let previous = (out.join("project.sb").exists() || out.join("projects/project.sb").exists())
+        && out.join("title.txt").exists();
     if !previous && out.read_dir().is_ok_and(|mut d| d.next().is_some()) {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists,
             "A pasta de saída já existe e não parece uma exportação anterior; escolha outra pasta."));
@@ -278,7 +325,12 @@ pub fn export(input: &Path, info: &Info, options: &Options, icon: Option<&Path>,
     let mut notes = vec![];
     for dir in ["src", "fonts", "ext", "music", "projects", ".github/workflows"] { fs::create_dir_all(out.join(dir))?; }
     // limpa sobras de uma exportação anterior
-    for dir in ["fonts", "ext", "music"] { for f in fs::read_dir(out.join(dir))?.flatten() { if f.path().is_file() { fs::remove_file(f.path())?; } } }
+    for dir in ["fonts", "ext", "music", "projects"] {
+        for f in fs::read_dir(out.join(dir))?.flatten() {
+            if f.path().is_file() { fs::remove_file(f.path())?; }
+        }
+    }
+    if out.join("project.sb").is_file() { fs::remove_file(out.join("project.sb"))?; }
     let mut extensions = 0;
     for (n, (id, url)) in info.project["extensionURLs"].as_object().into_iter().flatten().enumerate() {
         match url.as_str().and_then(fetch) {
@@ -330,9 +382,7 @@ pub fn export(input: &Path, info: &Info, options: &Options, icon: Option<&Path>,
     fs::write(out.join("options.json"), json_options(options)?)?;
     fs::write(out.join("version.rc"), resource)?;
     fs::write(out.join(".github/workflows/build.yml"), GAME_WORKFLOW)?;
-    fs::copy(input, out.join("project.sb"))?;
-    let source_name = input.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "O arquivo de origem não tem nome."))?;
-    fs::copy(input, out.join("projects").join(source_name))?;
+    fs::copy(input, out.join("projects/project.sb"))?;
     for (source, data, name) in [(icon, icon_bytes.as_deref(), "icon.png"), (cursor, cursor_bytes.as_deref(), "cursor.png")] {
         let dest = out.join(name);
         if let (Some(source), Some(data)) = (source, data) {
@@ -390,8 +440,9 @@ mod tests {
             ..Options::default()
         };
         export(&input, &info(), &options, None, None, &destination).unwrap();
-        assert_eq!(fs::read(destination.join("projects/my-project.sb3")).unwrap(), b"original source bytes");
-        assert_eq!(fs::read(destination.join("project.sb")).unwrap(), b"original source bytes");
+        assert_eq!(fs::read(destination.join("projects/project.sb")).unwrap(), b"original source bytes");
+        assert!(!destination.join("project.sb").exists());
+        assert_eq!(fs::read_dir(destination.join("projects")).unwrap().count(), 1);
         let options: J = serde_json::from_slice(&fs::read(destination.join("options.json")).unwrap()).unwrap();
         assert_eq!(options["width"], 960);
         assert_eq!(options["auto_start"], true);
@@ -405,6 +456,13 @@ mod tests {
         assert!(resource.contains("CompanyName\", \"Scratch Studio"));
         assert!(resource.contains("ProductName\", \"My Project"));
         assert!(resource.contains("OriginalFilename\", \"project.exe"));
+        fs::write(destination.join("project.sb"), b"legacy duplicate").unwrap();
+        let next_input = out.join("next-project.sb3");
+        fs::write(&next_input, b"next source bytes").unwrap();
+        export(&next_input, &info(), &Options::default(), None, None, &destination).unwrap();
+        assert_eq!(fs::read(destination.join("projects/project.sb")).unwrap(), b"next source bytes");
+        assert!(!destination.join("project.sb").exists());
+        assert_eq!(fs::read_dir(destination.join("projects")).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&out);
     }
     #[test]
@@ -429,6 +487,17 @@ mod tests {
         assert_eq!(u32::from_le_bytes(ico[14..18].try_into().unwrap()), 24);
         assert_eq!(u32::from_le_bytes(ico[18..22].try_into().unwrap()), 22);
         assert_eq!(&ico[22..], png.as_slice());
+    }
+    #[test]
+    fn decodes_ico_input_as_png() {
+        let mut directory = ico::IconDir::new(ico::ResourceType::Icon);
+        let image = ico::IconImage::from_rgba_data(16, 16, vec![255; 16 * 16 * 4]);
+        directory.add_entry(ico::IconDirEntry::encode(&image).unwrap());
+        let mut bytes = Vec::new();
+        directory.write(&mut bytes).unwrap();
+        let png = decode_ico(&bytes, "test.ico").unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        validate_png(&png, "test.ico", 256).unwrap();
     }
     #[test]
     fn refuses_to_reexport_from_its_own_project_sb() {

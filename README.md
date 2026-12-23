@@ -7,11 +7,11 @@ Converts Scratch 2 (`.sb2`), Scratch 3 / TurboWarp (`.sb3`) and PenguinMod (`.pm
     cargo run --release                                   # GUI
     cargo run --release -- project.sb2 output-folder      # command line
 
-Then, inside the generated folder: `cargo run --release`. F5 starts, F6 pauses (when enabled), Escape stops, and F11 toggles fullscreen. The executable is named `project` (`project.exe` on Windows), and the original source file is preserved in `projects/`.
+Then, inside the generated folder: `cargo run --release`. F5 starts, F6 pauses (when enabled), Escape stops, and F11 toggles fullscreen. The executable is named `project` (`project.exe` on Windows), and the original source is stored as `projects/project.sb`.
 
-The GUI can set the app name, version, company, description, startup resolution, auto-start, initial fullscreen, runtime controls, pause button, cursor visibility, PNG app icon, and a custom PNG cursor. Resolution changes only the player window and do not modify the Scratch project.
+The GUI can set the app name, version, company, description, startup resolution, auto-start, initial fullscreen, runtime controls, pause button, cursor visibility, a PNG/ICO/EXE app icon, and a custom PNG cursor. Resolution changes only the player window and do not modify the Scratch project.
 
-`runtime/` is the template copied on export; it does not build on its own (it needs `project.sb`).
+`runtime/` is the template copied on export; it does not build on its own (it needs `projects/project.sb`).
 
 ## Requirements
 

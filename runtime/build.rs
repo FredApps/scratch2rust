@@ -37,10 +37,14 @@ fn main() {
             } else {
                 ("windres", vec!["-i".into(), resource.display().to_string(), "-o".into(), output.display().to_string()])
             };
-            let status = Command::new(tool).current_dir(&root).args(&args).status()
-                .unwrap_or_else(|e| panic!("Não foi possível executar {tool} para compilar os metadados do executável: {e}"));
-            if !status.success() { panic!("{tool} falhou ao compilar version.rc"); }
-            println!("cargo:rustc-link-arg={}", output.display());
+            match Command::new(tool).current_dir(&root).args(&args).status() {
+                Ok(status) if status.success() => println!("cargo:rustc-link-arg={}", output.display()),
+                Ok(_) => panic!("{tool} falhou ao compilar version.rc"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    println!("cargo:warning={tool} não encontrado; compilando sem metadados do executável. Instale o Windows SDK para incluí-los.");
+                }
+                Err(error) => panic!("Não foi possível executar {tool} para compilar os metadados do executável: {error}"),
+            }
         }
     }
 }

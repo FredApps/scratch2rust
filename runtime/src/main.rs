@@ -6,7 +6,7 @@ use value::Val;
 use vm::*;
 
 const BAR: f32 = 32.;
-static PROJECT: &[u8] = include_bytes!("../project.sb");
+static PROJECT: &[u8] = include_bytes!("../projects/project.sb");
 static TITLE: &str = include_str!("../title.txt");
 static OPTIONS: OnceLock<J> = OnceLock::new();
 
