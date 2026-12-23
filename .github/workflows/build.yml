@@ -99,6 +99,11 @@ jobs:
         run: |
           cargo test --locked
           cargo build --release --locked
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            test -f target/release/project.exe
+          else
+            test -f target/release/project
+          fi
           cargo build --release --locked --features ext
 
   release:
