@@ -20,7 +20,10 @@ impl Clip {
     /// Decodifica WAV (PCM/ADPCM), MP3 ou OGG no carregamento; som inválido vira silêncio.
     pub fn decode(bytes: Vec<u8>) -> Clip {
         match Decoder::new(Cursor::new(bytes)) {
-            Ok(d) => { let (channels, rate) = (d.channels().max(1) as usize, d.sample_rate()); Clip { channels, rate, data: d.collect::<Vec<i16>>().into() } }
+            Ok(d) => { let (channels, rate) = (d.channels().max(1) as usize, d.sample_rate());
+                // Cap decoded length (about 10 minutes of stereo at 44.1 kHz) so a
+                // hostile or accidental huge sound cannot exhaust memory.
+                Clip { channels, rate, data: d.take(44_100 * 2 * 600).collect::<Vec<i16>>().into() } }
             Err(e) => { eprintln!("Som inválido: {e}"); Clip { channels: 1, rate: 22050, data: Vec::new().into() } }
         }
     }
